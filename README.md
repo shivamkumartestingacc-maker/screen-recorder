@@ -10,6 +10,11 @@ inside a high-detail 3D iPhone shell that you can angle, zoom and place over any
 - **Device:** iPhone Pro (Dynamic Island) or no island, frame finish, status bar, glass reflection, shadow.
 - **Background:** gradient presets or custom colours, or any image or video, with size and blur.
 - **Canvas:** 9:16, 4:5, 1:1 or 16:9.
+- **Motion keyframes:** press ◆ to animate zoom, tilt, turn, roll and position over time; once
+  animating, any change at the playhead adds or updates a keyframe (smooth or linear easing).
+- **Timeline:** zoom in/out, trim handles, drag keyframes and taps, delete with Backspace.
+- **Taps:** turn on Tap mode and click the phone screen to drop iOS-style touches at the playhead.
+- **Music:** add a track (loops, fades out at the end) and balance it with the recording's sound.
 - **Export:** MP4 (H.264 + the recording's audio), 30 fps.
 
 Upstream's auto-updater and usage ping are switched off in this fork, so it never replaces itself

@@ -7,6 +7,7 @@
 import * as THREE from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+import type { Motion, TapVisual } from "./timeline";
 
 export type DeviceStyle = "iphone" | "flat";
 
@@ -159,6 +160,36 @@ function drawStatusBar(ctx: CanvasRenderingContext2D, W: number) {
 	ctx.restore();
 }
 
+/** iOS "show touches": a soft grey circle while the finger is down, then an expanding ring. */
+function drawTaps(ctx: CanvasRenderingContext2D, W: number, H: number, taps: TapVisual[]) {
+	const u = W / 393;
+	ctx.save();
+	for (const t of taps) {
+		const x = t.x * W;
+		const y = t.y * H;
+		if (t.press > 0) {
+			ctx.globalAlpha = 0.55 * t.press;
+			ctx.fillStyle = "#b8b8bd";
+			ctx.beginPath();
+			ctx.arc(x, y, 22 * u, 0, Math.PI * 2);
+			ctx.fill();
+			ctx.globalAlpha = 0.9 * t.press;
+			ctx.strokeStyle = "#ffffff";
+			ctx.lineWidth = 2 * u;
+			ctx.stroke();
+		}
+		if (t.ripple !== null) {
+			ctx.globalAlpha = 0.6 * (1 - t.ripple);
+			ctx.strokeStyle = "#ffffff";
+			ctx.lineWidth = 2.5 * u;
+			ctx.beginPath();
+			ctx.arc(x, y, (22 + 30 * t.ripple) * u, 0, Math.PI * 2);
+			ctx.stroke();
+		}
+	}
+	ctx.restore();
+}
+
 /** A faint diagonal sheen across the glass. */
 function glareTexture(): THREE.CanvasTexture {
 	const c = document.createElement("canvas");
@@ -182,6 +213,8 @@ function glareTexture(): THREE.CanvasTexture {
 interface PhoneDims {
 	W: number; // half body width
 	H: number; // half body height
+	sw: number; // screen width
+	sh: number; // screen height
 }
 
 export class StudioScene {
@@ -264,24 +297,46 @@ export class StudioScene {
 		this.frameMat.color.set(settings.frameColor);
 		this.backMat.color.set(settings.frameColor);
 		this.glareMat.visible = settings.glare;
-		const d = THREE.MathUtils.degToRad;
-		this.rig.rotation.set(d(settings.rotX), d(settings.rotY), d(settings.rotZ), "YXZ");
-
 		this.renderer.setPixelRatio(1);
 		this.renderer.setSize(settings.width, settings.height, false);
 		this.out.canvas.width = settings.width;
 		this.out.canvas.height = settings.height;
 		this.camera.aspect = settings.width / settings.height;
+		this.applyMotion(settings);
+	}
+
+	/** Phone rotation and camera zoom/position: static settings, or a keyframed value per frame. */
+	private applyMotion(m: Motion) {
+		if (!this.dims) return;
+		const d = THREE.MathUtils.degToRad;
+		this.rig.rotation.set(d(m.rotX), d(m.rotY), d(m.rotZ), "YXZ");
 		const { W, H } = this.dims;
 		const halfV = Math.tan(d(this.camera.fov / 2));
-		const dist =
-			Math.max((H * 1.12) / halfV, (W * 1.25) / (halfV * this.camera.aspect)) / settings.zoom;
+		const dist = Math.max((H * 1.12) / halfV, (W * 1.25) / (halfV * this.camera.aspect)) / m.zoom;
 		// Panning moves the camera, so the phone keeps its perspective while it slides in frame.
-		const px = -settings.panX * dist * halfV * this.camera.aspect;
-		const py = -settings.panY * dist * halfV;
+		const px = -m.panX * dist * halfV * this.camera.aspect;
+		const py = -m.panY * dist * halfV;
 		this.camera.position.set(px, py, dist);
 		this.camera.lookAt(px, py, 0);
 		this.camera.updateProjectionMatrix();
+		this.rig.updateMatrixWorld(true);
+	}
+
+	/** The point on the phone screen (0..1 from the top left) under a click at (nx, ny) of the
+	 *  output, or null when the click misses the screen. */
+	pick(nx: number, ny: number): { x: number; y: number } | null {
+		if (!this.dims) return null;
+		const ray = new THREE.Raycaster();
+		ray.setFromCamera(new THREE.Vector2(nx * 2 - 1, 1 - ny * 2), this.camera);
+		const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -DEPTH / 2).applyMatrix4(
+			this.rig.matrixWorld,
+		);
+		const hit = ray.ray.intersectPlane(plane, new THREE.Vector3());
+		if (!hit) return null;
+		const p = this.rig.worldToLocal(hit);
+		const x = p.x / this.dims.sw + 0.5;
+		const y = 0.5 - p.y / this.dims.sh;
+		return x >= 0 && x <= 1 && y >= 0 && y <= 1 ? { x, y } : null;
 	}
 
 	private buildPhone(): PhoneDims {
@@ -392,14 +447,20 @@ export class StudioScene {
 		btn(L, bh * 0.1, 1.1);
 		btn(R, bh * 0.2, 1.65);
 		if (iphone) btn(R, -bh * 0.1, 0.9);
-		return { W: bw / 2, H: bh / 2 };
+		return { W: bw / 2, H: bh / 2, sw, sh };
 	}
 
 	/** Draws one frame: `frame` is the recording; `backdrop`, when set, is an image or video frame
 	 *  behind the phone instead of the gradient. */
-	render(frame: CanvasImageSource | null, backdrop: CanvasImageSource | null = null) {
+	render(
+		frame: CanvasImageSource | null,
+		backdrop: CanvasImageSource | null = null,
+		motion: Motion | null = null,
+		taps: TapVisual[] = [],
+	) {
 		if (!this.dims) return;
-		this.paintScreen(frame);
+		if (motion) this.applyMotion(motion);
+		this.paintScreen(frame, taps);
 		this.renderer.render(this.scene, this.camera);
 
 		const ctx = this.out;
@@ -438,7 +499,7 @@ export class StudioScene {
 		ctx.restore();
 	}
 
-	private paintScreen(frame: CanvasImageSource | null) {
+	private paintScreen(frame: CanvasImageSource | null, taps: TapVisual[]) {
 		const ctx = this.screenCtx;
 		const W = this.screenCanvas.width;
 		const H = this.screenCanvas.height;
@@ -446,6 +507,7 @@ export class StudioScene {
 		ctx.fillRect(0, 0, W, H);
 		if (frame) drawCover(ctx, frame, W, H);
 		if (this.settings.statusBar) drawStatusBar(ctx, W);
+		drawTaps(ctx, W, H, taps);
 		this.screenTex.needsUpdate = true;
 	}
 

@@ -15,20 +15,73 @@ import {
 	QUALITY_HIGH,
 } from "mediabunny";
 import { StudioScene, type StudioSettings } from "./scene";
+import { type Keyframe, motionAt, type Tap, tapVisuals } from "./timeline";
 
 export const EXPORT_FPS = 30;
 
+export interface ExportJob {
+	file: File;
+	settings: StudioSettings;
+	/** Part of the recording to export, in seconds. */
+	trim: [number, number];
+	keyframes: Keyframe[];
+	taps: Tap[];
+	backdrop: File | null;
+	music: File | null;
+	musicVolume: number;
+	originalVolume: number;
+}
+
+/** The recording's own sound within the trim, plus music from its start, mixed to one buffer. */
+async function mixAudio(job: ExportJob, input: Input): Promise<AudioBuffer | null> {
+	const [from, to] = job.trim;
+	const length = Math.max(0.1, to - from);
+	const rate = 48000;
+	const ctx = new OfflineAudioContext(2, Math.ceil(length * rate), rate);
+	let any = false;
+	const track = job.originalVolume > 0 ? await input.getPrimaryAudioTrack() : null;
+	if (track) {
+		const gain = ctx.createGain();
+		gain.gain.value = job.originalVolume;
+		gain.connect(ctx.destination);
+		for await (const { buffer, timestamp } of new AudioBufferSink(track).buffers(from, to)) {
+			const src = ctx.createBufferSource();
+			src.buffer = buffer;
+			src.connect(gain);
+			const at = timestamp - from;
+			if (at >= 0) src.start(at);
+			else src.start(0, -at);
+			any = true;
+		}
+	}
+	if (job.music && job.musicVolume > 0) {
+		const music = await ctx.decodeAudioData(await job.music.arrayBuffer());
+		const gain = ctx.createGain();
+		gain.gain.value = job.musicVolume;
+		// Fade the music out over the last half second.
+		gain.gain.setValueAtTime(job.musicVolume, Math.max(0, length - 0.5));
+		gain.gain.linearRampToValueAtTime(0, length);
+		gain.connect(ctx.destination);
+		const src = ctx.createBufferSource();
+		src.buffer = music;
+		src.loop = true;
+		src.connect(gain);
+		src.start(0);
+		any = true;
+	}
+	return any ? ctx.startRendering() : null;
+}
+
 export async function exportVideo(
-	file: File,
-	settings: StudioSettings,
+	job: ExportJob,
 	onProgress: (fraction: number) => void,
 	signal: AbortSignal,
-	backdrop: File | null = null,
 ): Promise<Blob> {
+	const { file, settings, keyframes, taps, backdrop } = job;
 	const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
 	const track = await input.getPrimaryVideoTrack();
 	if (!track) throw new Error("This file has no video track.");
-	const duration = await input.computeDuration();
+	const [from, to] = job.trim;
 
 	const canvas = document.createElement("canvas");
 	const scene = new StudioScene(canvas);
@@ -43,9 +96,9 @@ export async function exportVideo(
 	const videoSource = new CanvasSource(canvas, { codec: videoCodec, bitrate: QUALITY_HIGH });
 	output.addVideoTrack(videoSource, { frameRate: EXPORT_FPS });
 
-	const audioTrack = await input.getPrimaryAudioTrack();
+	const mix = await mixAudio(job, input);
 	let audioSource: AudioBufferSource | null = null;
-	if (audioTrack) {
+	if (mix) {
 		const audioCodec = (await canEncodeAudio("aac"))
 			? "aac"
 			: (await canEncodeAudio("opus"))
@@ -75,25 +128,22 @@ export async function exportVideo(
 
 	await output.start();
 	try {
-		if (audioTrack && audioSource) {
-			for await (const { buffer } of new AudioBufferSink(audioTrack).buffers()) {
-				if (signal.aborted) throw new DOMException("Export cancelled", "AbortError");
-				await audioSource.add(buffer);
-			}
-		}
+		if (mix && audioSource) await audioSource.add(mix);
 
-		const frames = Math.max(1, Math.round(duration * EXPORT_FPS));
-		const timestamps = Array.from({ length: frames }, (_, i) => i / EXPORT_FPS);
+		const frames = Math.max(1, Math.round((to - from) * EXPORT_FPS));
+		const times = Array.from({ length: frames }, (_, i) => from + i / EXPORT_FPS);
 		const sink = new CanvasSink(track, { poolSize: 2 });
 		let i = 0;
-		for await (const wrapped of sink.canvasesAtTimestamps(timestamps)) {
+		for await (const wrapped of sink.canvasesAtTimestamps(times)) {
 			if (signal.aborted) throw new DOMException("Export cancelled", "AbortError");
-			const t = timestamps[i];
+			const t = times[i];
 			scene.render(
 				wrapped?.canvas ?? null,
 				still ?? (backdropFrame ? await backdropFrame(t) : null),
+				motionAt(keyframes, t, settings),
+				tapVisuals(taps, t),
 			);
-			await videoSource.add(t, 1 / EXPORT_FPS);
+			await videoSource.add(i / EXPORT_FPS, 1 / EXPORT_FPS);
 			i++;
 			onProgress(i / frames);
 		}
@@ -107,6 +157,26 @@ export async function exportVideo(
 	const buffer = (output.target as BufferTarget).buffer;
 	if (!buffer) throw new Error("Export produced no data.");
 	return new Blob([buffer], { type: "video/mp4" });
+}
+
+/** Peak level (0..1) of `count` equal slices of an audio file, for drawing its waveform. */
+export async function audioPeaks(
+	file: File,
+	count: number,
+): Promise<{ peaks: number[]; duration: number }> {
+	const ctx = new OfflineAudioContext(1, 1, 44100);
+	const audio = await ctx.decodeAudioData(await file.arrayBuffer());
+	const data = audio.getChannelData(0);
+	const step = Math.max(1, Math.floor(data.length / count));
+	const peaks: number[] = [];
+	for (let i = 0; i < count; i++) {
+		let max = 0;
+		for (let j = i * step; j < Math.min(data.length, (i + 1) * step); j += 16)
+			max = Math.max(max, Math.abs(data[j]));
+		peaks.push(max);
+	}
+	const top = Math.max(...peaks, 1e-6);
+	return { peaks: peaks.map((p) => p / top), duration: audio.duration };
 }
 
 /** Evenly spaced frames of a video as small JPEG data URLs, for the media list and filmstrip. */
