@@ -15,7 +15,8 @@ permissions:
 
 concurrency:
   group: mac-dmg-${{ github.ref_name }}
-  cancel-in-progress: true
+  # Queue rather than cancel: a Mac build that already got a runner is worth finishing.
+  cancel-in-progress: false
 
 jobs:
   dmg:
