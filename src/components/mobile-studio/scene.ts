@@ -11,14 +11,16 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import { buildKeys, type Gesture, type HandMode, sampleKeys, touchStarts } from "./gestures";
 import { drawLayer, type HandShapes, holderHand, mirror, type P2, pointerHand } from "./hand2d";
+import { drawHolder, drawPointer, loadSprites, type Sprites, screenAffine } from "./sprites";
 
 export type DeviceStyle = "iphone" | "android" | "minimal";
-export type HandStyle = "soft" | "glove" | "illustrated";
+export type HandStyle = "sculpted" | "soft" | "glove" | "illustrated";
 export type TouchStyle = "circle" | "ripple" | "none";
 
 export interface StudioSettings {
 	mode: HandMode;
-	/** "soft" (painterly) and "illustrated" (outlined): a holding hand + optional tapping hand.
+	/** "sculpted" (cut-out puppet from the illustration sheet), "soft" (painterly) and
+	 *  "illustrated" (outlined): a holding hand + optional tapping hand.
 	 *  "glove": one floating cartoon glove. */
 	handStyle: HandStyle;
 	showHands: boolean;
@@ -40,7 +42,7 @@ export interface StudioSettings {
 
 export const DEFAULT_SETTINGS: StudioSettings = {
 	mode: "right",
-	handStyle: "soft",
+	handStyle: "sculpted",
 	showHands: true,
 	skin: "#f0a878",
 	device: "iphone",
@@ -177,6 +179,11 @@ export class StudioScene {
 	private readonly rig = new THREE.Group();
 	private readonly screenCanvas = document.createElement("canvas");
 	private readonly screenCtx: CanvasRenderingContext2D;
+	private readonly spriteBack = document.createElement("canvas");
+	private readonly spriteFront = document.createElement("canvas");
+	private sprites: Sprites | null = null;
+	/** Resolves once the cut-out hand images have loaded (frames drawn before show no hands). */
+	readonly ready: Promise<void>;
 	private readonly screenTex: THREE.CanvasTexture;
 	private readonly frameMat = new THREE.MeshPhysicalMaterial({
 		metalness: 0.85,
@@ -225,6 +232,12 @@ export class StudioScene {
 		this.screenTex = new THREE.CanvasTexture(this.screenCanvas);
 		this.screenTex.colorSpace = THREE.SRGBColorSpace;
 		this.screenTex.anisotropy = 8;
+		this.ready = loadSprites().then(
+			(sp) => {
+				this.sprites = sp;
+			},
+			(err) => console.error("[mobile-studio] hand sprites failed to load", err),
+		);
 	}
 
 	/** Rebuilds what changed. Cheap enough to call on every settings edit. */
@@ -397,6 +410,72 @@ export class StudioScene {
 		return out;
 	}
 
+	/** Draws the cut-out hands into the back/front sprite layers; returns fingertips for shadows. */
+	private drawSprites(t: number): Tip[] {
+		const sp = this.sprites;
+		if (!sp) return [];
+		const W = this.out.canvas.width;
+		const H = this.out.canvas.height;
+		const back = this.spriteBack.getContext("2d") as CanvasRenderingContext2D;
+		const front = this.spriteFront.getContext("2d") as CanvasRenderingContext2D;
+		for (const c of [this.spriteBack, this.spriteFront]) {
+			if (c.width !== W || c.height !== H) {
+				c.width = W;
+				c.height = H;
+			}
+		}
+		back.clearRect(0, 0, W, H);
+		front.clearRect(0, 0, W, H);
+		const { sw, sh, zf } = this.dims;
+		const pr = this.project(zf);
+		const corner = (x: number, y: number) => pr({ x: (x * sw) / 2, y: (y * sh) / 2 });
+		// Right hands map the sheet as drawn; left hands mirror it across the phone.
+		const affine = (flip: number) =>
+			flip < 0
+				? screenAffine(corner(1, 1), corner(-1, 1), corner(1, -1))
+				: screenAffine(corner(-1, 1), corner(1, 1), corner(-1, -1));
+		const mode = this.mode;
+		const holderFlip = mode === "left" || mode === "both" ? -1 : 1;
+		const pointerFlip = this.pointerFlip;
+		const canonX = (x: number, flip: number) => (flip < 0 ? 1 - x : x);
+		const toTip =
+			(flip: number) =>
+			(r: { tip: P2; joint: P2; lift: number }): Tip => {
+				const z = zf + 0.8 + r.lift * HOVER;
+				const a = this.onGlass(canonX(r.tip.x, flip), r.tip.y);
+				const b = this.onGlass(canonX(r.joint.x, flip), r.joint.y);
+				return { p: new THREE.Vector3(a.x, a.y, z), prev: new THREE.Vector3(b.x, b.y, z), r: 0.8 };
+			};
+
+		const hs = mode === "both" ? null : sampleKeys(this.keys.holder, t);
+		const tips = drawHolder(
+			back,
+			front,
+			sp,
+			affine(holderFlip),
+			hs ? { x: canonX(hs.x, holderFlip), y: hs.y, lift: hs.lift } : null,
+		).map(toTip(holderFlip));
+
+		const ps = sampleKeys(this.keys.pointer, t);
+		if (ps.y < 1.3) {
+			const half = (ps.spread * sw) / 2;
+			const cx = canonX(ps.x, pointerFlip);
+			const dx = (PINCH_AXIS.x * half) / sw;
+			const dy = (PINCH_AXIS.y * half) / sh;
+			const pinch = ps.spread > 0.001 ? { x: cx - dx, y: ps.y + dy } : null;
+			tips.push(
+				...drawPointer(
+					front,
+					sp,
+					affine(pointerFlip),
+					{ x: cx + dx, y: ps.y - dy, lift: ps.lift },
+					pinch,
+				).map(toTip(pointerFlip)),
+			);
+		}
+		return tips;
+	}
+
 	private project(z: number): (p: P2) => P2 {
 		const W = this.out.canvas.width;
 		const H = this.out.canvas.height;
@@ -413,16 +492,21 @@ export class StudioScene {
 	render(t: number, frame: CanvasImageSource | null, backdrop: CanvasImageSource | null = null) {
 		if (!this.dims) return;
 		const { zf, zb } = this.dims;
-		const hands = this.hands(t);
-		const tips: Tip[] = hands.flatMap((h) =>
-			h.tips.map(({ tip, joint, lift }) => {
-				const z = zf + 0.8 + Math.max(0, lift) * HOVER;
-				return {
-					p: new THREE.Vector3(tip.x, tip.y, z),
-					prev: new THREE.Vector3(joint.x, joint.y, z),
-					r: 0.8,
-				};
-			}),
+		const sculpted = this.settings.handStyle === "sculpted" && this.settings.showHands;
+		this.rig.updateMatrixWorld(true);
+		const spriteTips = sculpted ? this.drawSprites(t) : [];
+		const hands = sculpted ? [] : this.hands(t);
+		const tips: Tip[] = spriteTips.concat(
+			hands.flatMap((h) =>
+				h.tips.map(({ tip, joint, lift }) => {
+					const z = zf + 0.8 + Math.max(0, lift) * HOVER;
+					return {
+						p: new THREE.Vector3(tip.x, tip.y, z),
+						prev: new THREE.Vector3(joint.x, joint.y, z),
+						r: 0.8,
+					};
+				}),
+			),
 		);
 		this.paintScreen(t, frame, tips);
 		const nearest = Math.min(...tips.map((x) => x.p.z - zf - x.r));
@@ -465,11 +549,21 @@ export class StudioScene {
 		const ppc = Math.hypot(e.x - o.x, e.y - o.y);
 		const skin = this.settings.skin;
 		const hs = this.settings.handStyle;
-		const style = hs === "illustrated" ? "outlined" : hs;
+		const style = hs === "illustrated" ? "outlined" : hs === "sculpted" ? "soft" : hs;
 		for (const h of hands) {
 			drawLayer(ctx, this.scratch, h.back, [], behind, ppc * 0.94, skin, false, [], style);
 		}
+		if (sculpted) ctx.drawImage(this.spriteBack, 0, 0);
 		ctx.drawImage(this.glCanvas, 0, 0, W, H);
+		if (sculpted) {
+			ctx.save();
+			ctx.shadowColor = "rgba(0,0,0,0.25)";
+			ctx.shadowBlur = ppc * 1.1;
+			ctx.shadowOffsetX = ppc * 0.3;
+			ctx.shadowOffsetY = ppc * 0.45;
+			ctx.drawImage(this.spriteFront, 0, 0);
+			ctx.restore();
+		}
 		for (const h of hands) {
 			drawLayer(ctx, this.scratch, h.front, h.nails, front, ppc, skin, true, h.cuffs, style);
 		}

@@ -117,6 +117,9 @@ export default function MobileStudio({ demo }: { demo?: StudioDemo } = {}) {
 		const scene = new StudioScene(canvasRef.current);
 		sceneRef.current = scene;
 		if (import.meta.env.DEV) Object.assign(window, { __studio: scene });
+		void scene.ready.then(() => {
+			dirtyRef.current = true;
+		});
 		let raf = 0;
 		let drawn = { t: -1, ready: false };
 		// Renders only when something changed: while playing, after a seek, or after an edit.
@@ -579,6 +582,7 @@ export default function MobileStudio({ demo }: { demo?: StudioDemo } = {}) {
 							<Segmented<HandStyle>
 								value={settings.handStyle}
 								options={[
+									["sculpted", "Sculpted"],
 									["soft", "Soft"],
 									["glove", "Glove"],
 									["illustrated", "Outlined"],
@@ -587,7 +591,7 @@ export default function MobileStudio({ demo }: { demo?: StudioDemo } = {}) {
 									setSettings((st) => ({
 										...st,
 										handStyle: v,
-										skin: v === "glove" ? "#ffffff" : v === "soft" ? "#f0a878" : "#c68863",
+										skin: v === "glove" ? "#ffffff" : v === "illustrated" ? "#c68863" : "#f0a878",
 									}))
 								}
 							/>

@@ -38,6 +38,7 @@ export async function exportVideo(
 
 	const canvas = document.createElement("canvas");
 	const scene = new StudioScene(canvas);
+	await scene.ready;
 	scene.configure(settings, gestures, track.displayWidth, track.displayHeight);
 
 	const { width, height } = settings;
