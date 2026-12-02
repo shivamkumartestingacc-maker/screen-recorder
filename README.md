@@ -1,3 +1,27 @@
+# Mobile Studio fork of OpenScreen
+
+This repository is a fork of [OpenScreen](https://github.com/getopenscreen/openscreen) (MIT) that adds
+**Mobile Studio**, a Rotato-style mockup tool: drop in any 9:16 phone screen recording and it plays
+inside a high-detail 3D iPhone shell that you can angle, zoom and place over any background.
+
+- **Open it:** File → Mobile Studio… (`Cmd+Shift+M`), or the tray menu.
+- **Media:** import or drop one or more recordings; pick the one in use.
+- **Camera:** angle presets (Front, Left, Right, Hero, Tilt back, Back), zoom, tilt, turn, roll, move.
+- **Device:** iPhone Pro (Dynamic Island) or no island, frame finish, status bar, glass reflection, shadow.
+- **Background:** gradient presets or custom colours, or any image or video, with size and blur.
+- **Canvas:** 9:16, 4:5, 1:1 or 16:9.
+- **Motion keyframes:** press ◆ to animate zoom, tilt, turn, roll and position over time; once
+  animating, any change at the playhead adds or updates a keyframe (smooth or linear easing).
+- **Timeline:** zoom in/out, trim handles, drag keyframes and taps, delete with Backspace.
+- **Taps:** turn on Tap mode and click the phone screen to drop iOS-style touches at the playhead.
+- **Music:** add a track (loops, fades out at the end) and balance it with the recording's sound.
+- **Export:** MP4 (H.264 + the recording's audio), 30 fps.
+
+Upstream's auto-updater and usage ping are switched off in this fork, so it never replaces itself
+with stock OpenScreen. Mac builds come from `.github/workflows/mac-dmg.yml`.
+
+---
+
 <p align="center">
   <img src="public/openscreen.png" alt="OpenScreen Logo" width="64" />
 </p>

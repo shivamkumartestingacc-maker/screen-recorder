@@ -1,0 +1,134 @@
+name: macOS DMG
+
+# Builds unsigned (ad-hoc signed) Apple Silicon and Intel DMGs and publishes them to the rolling
+# "mobile-studio-latest" pre-release. Both run because hosted Apple Silicon runners are often
+# short of capacity; the Intel build also runs on Apple Silicon Macs (Rosetta). macOS runner minutes count 10x on private repos, so this
+# runs on pushes to the development branches and on demand only.
+on:
+  push:
+    branches: ["claude/**", "main"]
+    paths-ignore: ["**.md", "docs/**", "website/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mac-dmg-${{ github.ref_name }}
+  # Queue rather than cancel: a Mac build that already got a runner is worth finishing.
+  cancel-in-progress: false
+
+jobs:
+  dmg:
+    name: DMG ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: arm64, runner: macos-latest, rust: aarch64-apple-darwin, dir: mac-arm64, label: AppleSilicon }
+          - { arch: x64, runner: macos-15-intel, rust: x86_64-apple-darwin, dir: mac, label: Intel }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Ensure sharp prebuilt
+        run: npm rebuild sharp
+        env:
+          npm_config_build_from_source: "false"
+
+      - name: Cache whisper-stt build
+        id: whisper-cache
+        uses: actions/cache@v4
+        with:
+          path: electron/native/bin/darwin-${{ matrix.arch }}
+          key: whisper-darwin-${{ matrix.arch }}-${{ hashFiles('electron/native/whisper-stt/**', 'scripts/build-whisper-stt.sh') }}
+
+      - name: Build whisper-stt (speech-to-text helper)
+        if: steps.whisper-cache.outputs.cache-hit != 'true'
+        run: npm run build:whisper-binaries
+
+      - name: Build Vite + Electron
+        run: npx tsc && npx vite build
+
+      - name: Build native macOS capture helpers
+        run: npm run build:native:mac
+        env:
+          OPENSCREEN_MAC_HELPER_ARCHS: ${{ matrix.arch }}
+
+      - name: Cache LGPL ffmpeg tree
+        uses: actions/cache@v4
+        with:
+          path: crates/thirdparty
+          key: ffmpeg-macos-${{ matrix.arch }}-${{ hashFiles('scripts/fetch-ffmpeg-macos.mjs') }}
+
+      - name: Vendor LGPL ffmpeg
+        run: npm run fetch:ffmpeg:mac
+
+      - name: Cache cargo + compositor build tree
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/target
+          key: cargo-macos-${{ matrix.arch }}-${{ hashFiles('crates/Cargo.lock') }}
+          restore-keys: cargo-macos-${{ matrix.arch }}-
+
+      - name: Install Rust toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --target ${{ matrix.rust }}
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Build Metal compositor addon
+        run: npm run build:native:compositor:mac
+
+      - name: Stage ONNX Runtime
+        run: npm run fetch:onnxruntime
+
+      - name: Generate third-party licences
+        run: npm run licenses:generate
+
+      - name: Package .app bundle
+        run: npx electron-builder --mac --${{ matrix.arch }} --dir --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+      - name: Ad-hoc sign and build DMG
+        id: dmg
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          APP="$(find "release/${VERSION}/${{ matrix.dir }}" -maxdepth 2 -name '*.app' -type d | head -n1)"
+          [[ -n "$APP" ]] || { echo "::error::no .app bundle under release/${VERSION}/${{ matrix.dir }}"; exit 1; }
+          codesign --force --deep --sign - --options runtime --entitlements macos.entitlements "$APP"
+          codesign --verify --deep --strict "$APP"
+          STAGING="$(mktemp -d)"
+          cp -R "$APP" "$STAGING/"
+          ln -s /Applications "$STAGING/Applications"
+          DMG="release/Openscreen-MobileStudio-${{ matrix.label }}.dmg"
+          hdiutil create -srcfolder "$STAGING" -volname "Openscreen Mobile Studio" -fs HFS+ -format UDBZ "$DMG"
+          echo "path=$DMG" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-studio-dmg-${{ matrix.arch }}
+          path: ${{ steps.dmg.outputs.path }}
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish to the rolling pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view mobile-studio-latest >/dev/null 2>&1 || gh release create mobile-studio-latest \
+            --prerelease --target "$GITHUB_SHA" --title "Mobile Studio (latest build)" \
+            --notes "Unsigned builds. AppleSilicon = M1/M2/M3/M4 Macs, Intel = Intel Macs (also runs on Apple Silicon). First launch: right-click the app, choose Open, then Open again."
+          gh release upload mobile-studio-latest "${{ steps.dmg.outputs.path }}" --clobber
