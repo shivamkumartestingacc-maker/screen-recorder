@@ -11,10 +11,11 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import { buildKeys, type Gesture, type HandMode, sampleKeys, touchStarts } from "./gestures";
 import { drawLayer, type HandShapes, holderHand, mirror, type P2, pointerHand } from "./hand2d";
+import { Hand3D, makeMatcap } from "./hand3d";
 import { drawHolder, drawPointer, loadSprites, type Sprites, screenAffine } from "./sprites";
 
 export type DeviceStyle = "iphone" | "android" | "minimal";
-export type HandStyle = "sculpted" | "soft" | "glove" | "illustrated";
+export type HandStyle = "clay3d" | "paper3d" | "sculpted" | "soft" | "glove" | "illustrated";
 export type TouchStyle = "circle" | "ripple" | "none";
 
 export interface StudioSettings {
@@ -42,7 +43,7 @@ export interface StudioSettings {
 
 export const DEFAULT_SETTINGS: StudioSettings = {
 	mode: "right",
-	handStyle: "sculpted",
+	handStyle: "clay3d",
 	showHands: true,
 	skin: "#f0a878",
 	device: "iphone",
@@ -62,6 +63,9 @@ const SCREEN_W = 6.8;
 const BEZEL = 0.33;
 const DEPTH = 0.82;
 const HOVER = 1.5; // fingertip height above the glass at lift = 1
+const deg = THREE.MathUtils.degToRad;
+/** The 3D hands are drawn a little smaller than life: a life-size hand dwarfs the phone on screen. */
+const HAND_SCALE = 0.84;
 
 // ---------------------------------------------------------------------------------------------
 // Geometry helpers
@@ -182,6 +186,12 @@ export class StudioScene {
 	private readonly spriteBack = document.createElement("canvas");
 	private readonly spriteFront = document.createElement("canvas");
 	private sprites: Sprites | null = null;
+	// Rigged 3D hands (clay / paper styles), in mirrored-or-not slots under the phone rig.
+	private readonly holderSlot = new THREE.Group();
+	private readonly pointerSlot = new THREE.Group();
+	private holder3d: Hand3D | null = null;
+	private pointer3d: Hand3D | null = null;
+	private handLook = "";
 	/** Resolves once the cut-out hand images have loaded (frames drawn before show no hands). */
 	readonly ready: Promise<void>;
 	private readonly screenTex: THREE.CanvasTexture;
@@ -226,7 +236,7 @@ export class StudioScene {
 		const rim = new THREE.DirectionalLight(0xffffff, 0.9);
 		rim.position.set(20, -6, 12);
 		this.scene.add(key, rim, new THREE.AmbientLight(0xffffff, 0.25), this.rig);
-		this.rig.add(this.phone);
+		this.rig.add(this.phone, this.holderSlot, this.pointerSlot);
 
 		this.screenCtx = this.screenCanvas.getContext("2d") as CanvasRenderingContext2D;
 		this.screenTex = new THREE.CanvasTexture(this.screenCanvas);
@@ -274,6 +284,7 @@ export class StudioScene {
 			this.screenTex.dispose();
 		}
 		this.frameMat.color.set(settings.frameColor);
+		this.configureHands3d(settings);
 		const mirrorHolder = this.mode === "left" || this.mode === "both";
 		this.rig.rotation.set(-0.05, settings.tilt * 0.35 * (mirrorHolder ? 1 : -1), 0);
 
@@ -377,8 +388,131 @@ export class StudioScene {
 	}
 
 	/** Shapes of both hands at time `t`, already mirrored to their side. */
+	private is3d() {
+		const hs = this.settings.handStyle;
+		return hs === "clay3d" || hs === "paper3d";
+	}
+
+	private configureHands3d(settings: StudioSettings) {
+		const on = this.is3d() && settings.showHands;
+		this.holderSlot.visible = on;
+		this.pointerSlot.visible = on;
+		if (!this.is3d()) return;
+		const paper = settings.handStyle === "paper3d";
+		const look = `${paper}|${settings.skin}`;
+		if (look !== this.handLook) {
+			const mat = new THREE.MeshMatcapMaterial({
+				matcap: makeMatcap(settings.skin, paper),
+				flatShading: paper,
+			});
+			if (!this.holder3d || this.holder3d.lowPoly !== paper) {
+				this.holderSlot.clear();
+				this.pointerSlot.clear();
+				this.holder3d = new Hand3D(mat, paper);
+				this.pointer3d = new Hand3D(mat, paper);
+				this.holderSlot.add(this.holder3d.root);
+				this.pointerSlot.add(this.pointer3d.root);
+			} else {
+				this.holder3d.setMaterial(mat);
+				this.pointer3d?.setMaterial(mat);
+			}
+			this.handLook = look;
+		}
+		this.holderSlot.scale.x = this.mode === "left" || this.mode === "both" ? -1 : 1;
+		this.pointerSlot.scale.x = this.pointerFlip;
+	}
+
+	/** Poses the 3D hands for time `t`; returns fingertips for screen shadows (phone space). */
+	private pose3d(t: number): Tip[] {
+		const holder = this.holder3d;
+		const pointer = this.pointer3d;
+		if (!holder || !pointer || !this.settings.showHands) return [];
+		const { W, H, zb, zf } = this.dims;
+		const mode = this.mode;
+		const tips: Tip[] = [];
+		const toRig = (slot: THREE.Group, p: THREE.Vector3) => p.clone().multiply(slot.scale);
+		const glass = (x: number, y: number, lift: number, flip: number) => {
+			const g = this.onGlass(flip < 0 ? 1 - x : x, y);
+			return new THREE.Vector3(g.x, g.y, zf + 0.85 + Math.max(0, lift) * HOVER);
+		};
+		const tipOf = (slot: THREE.Group, hand: Hand3D, f: "thumb" | "index") => {
+			const p = toRig(slot, hand.tip(f));
+			const q = toRig(slot, hand.jointPos(f, 2));
+			const z = Math.max(p.z, zf + 0.8);
+			return { p: new THREE.Vector3(p.x, p.y, z), prev: new THREE.Vector3(q.x, q.y, z), r: 0.8 };
+		};
+
+		// Holding hand (canonical right): palm against the back, wrist below the lower right corner,
+		// fingers curled round the left edge, thumb on the right edge or over the screen.
+		const holderFlip = this.holderSlot.scale.x;
+		const hs = mode === "both" ? null : sampleKeys(this.keys.holder, t);
+		// At rest the thumb lies a little further out than the 2D styles' rest point, clear of the glass.
+		const restOut = hs ? THREE.MathUtils.clamp((hs.x - 1) / 0.09, 0, 1) * 0.14 : 0.14;
+		const target = hs ? glass(hs.x + restOut, hs.y, hs.lift, holderFlip) : glass(1.23, 0.4, 0, 1);
+		const wrist = new THREE.Vector3(W * 0.95, -H * 0.82, zb - 1.5);
+		const place = () => {
+			holder.reset();
+			holder.root.position.copy(wrist);
+			holder.root.scale.setScalar(HAND_SCALE);
+			holder.root.quaternion.setFromEuler(new THREE.Euler(0, Math.PI, deg(66), "ZYX"));
+			holder.root.updateMatrixWorld(true);
+		};
+		place();
+		// Slide the hand up the phone for high targets, so the thumb bends rather than stretches.
+		const thumbBase = holder.jointPos("thumb", 0);
+		const reach = 7.2;
+		const rise = THREE.MathUtils.clamp(target.y - (thumbBase.y + reach * 0.75), 0, H * 1.05);
+		if (rise > 0) {
+			wrist.y += rise;
+			place();
+		}
+		for (const [f, k] of [
+			["index", 0.1],
+			["middle", -1.6],
+			["ring", -3.2],
+			["pinky", -4.6],
+		] as const) {
+			const base = holder.jointPos(f, 0);
+			// Fingertips grip the side of the phone: never on the glass.
+			const out = f === "index" ? 1.0 : 0.55 + k * 0;
+			holder.reach(f, new THREE.Vector3(-W - out, base.y + 0.9, zf - 0.25), 12);
+		}
+		// Start from a relaxed bend so the solver keeps a natural knuckle instead of a straight rod.
+		holder.curl("thumb", [0, 22, 30]);
+		holder.reach("thumb", target, 20);
+		if (hs) tips.push(tipOf(this.holderSlot, holder, "thumb"));
+
+		// Pointing hand (canonical right): palm toward the screen, index extended, from lower right.
+		const ps = sampleKeys(this.keys.pointer, t);
+		this.pointerSlot.visible = ps.y < 1.3;
+		if (ps.y < 1.3) {
+			const flip = this.pointerSlot.scale.x;
+			pointer.reset();
+			pointer.root.position.set(0, 0, 0);
+			pointer.root.scale.setScalar(HAND_SCALE);
+			pointer.root.quaternion.setFromEuler(new THREE.Euler(deg(-38), 0, deg(28), "XYZ"));
+			pointer.curl("middle", 92);
+			pointer.curl("ring", 96);
+			pointer.curl("pinky", 98);
+			pointer.curl("index", [8, 10, 6]);
+			pointer.curl("thumb", [15, 35, 35]);
+			const half = (ps.spread * this.dims.sw) / 2;
+			const axis = new THREE.Vector3(PINCH_AXIS.x, PINCH_AXIS.y, 0);
+			const center = glass(ps.x, ps.y, ps.lift, flip);
+			const indexAt = center.clone().addScaledVector(axis, half);
+			pointer.root.position.add(indexAt.clone().sub(pointer.tip("index")));
+			pointer.root.updateMatrixWorld(true);
+			if (ps.spread > 0.001) {
+				pointer.reach("thumb", center.clone().addScaledVector(axis, -half), 20);
+				tips.push(tipOf(this.pointerSlot, pointer, "thumb"));
+			}
+			tips.push(tipOf(this.pointerSlot, pointer, "index"));
+		}
+		return tips;
+	}
+
 	private hands(t: number): HandShapes[] {
-		if (!this.settings.showHands) return [];
+		if (!this.settings.showHands || this.is3d()) return [];
 		const mode = this.mode;
 		const glove = this.settings.handStyle === "glove";
 		// Hands are designed as right hands; flip x into and out of that canonical space.
@@ -494,7 +628,7 @@ export class StudioScene {
 		const { zf, zb } = this.dims;
 		const sculpted = this.settings.handStyle === "sculpted" && this.settings.showHands;
 		this.rig.updateMatrixWorld(true);
-		const spriteTips = sculpted ? this.drawSprites(t) : [];
+		const spriteTips = sculpted ? this.drawSprites(t) : this.is3d() ? this.pose3d(t) : [];
 		const hands = sculpted ? [] : this.hands(t);
 		const tips: Tip[] = spriteTips.concat(
 			hands.flatMap((h) =>
@@ -549,7 +683,7 @@ export class StudioScene {
 		const ppc = Math.hypot(e.x - o.x, e.y - o.y);
 		const skin = this.settings.skin;
 		const hs = this.settings.handStyle;
-		const style = hs === "illustrated" ? "outlined" : hs === "sculpted" ? "soft" : hs;
+		const style = hs === "illustrated" ? "outlined" : hs === "glove" ? "glove" : "soft";
 		for (const h of hands) {
 			drawLayer(ctx, this.scratch, h.back, [], behind, ppc * 0.94, skin, false, [], style);
 		}

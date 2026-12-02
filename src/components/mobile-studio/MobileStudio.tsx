@@ -582,6 +582,8 @@ export default function MobileStudio({ demo }: { demo?: StudioDemo } = {}) {
 							<Segmented<HandStyle>
 								value={settings.handStyle}
 								options={[
+									["clay3d", "Clay 3D"],
+									["paper3d", "Paper 3D"],
 									["sculpted", "Sculpted"],
 									["soft", "Soft"],
 									["glove", "Glove"],
@@ -862,13 +864,13 @@ function Segmented<T extends string>({
 	onChange: (v: T) => void;
 }) {
 	return (
-		<div className="flex rounded-md bg-[var(--surface-1)] p-0.5">
+		<div className="flex flex-wrap rounded-md bg-[var(--surface-1)] p-0.5">
 			{options.map(([v, label]) => (
 				<button
 					type="button"
 					key={v}
 					onClick={() => onChange(v)}
-					className={`flex-1 rounded px-2 py-1 ${v === value ? "bg-[var(--surface)] font-medium shadow-sm" : "text-[var(--muted)]"}`}
+					className={`min-w-[30%] flex-1 rounded px-2 py-1 ${v === value ? "bg-[var(--surface)] font-medium shadow-sm" : "text-[var(--muted)]"}`}
 				>
 					{label}
 				</button>
