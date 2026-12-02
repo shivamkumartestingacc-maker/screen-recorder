@@ -12,12 +12,15 @@ import { detectTransitions, exportVideo } from "./media";
 import {
 	DEFAULT_SETTINGS,
 	type DeviceStyle,
+	type HandStyle,
 	StudioScene,
 	type StudioSettings,
 	type TouchStyle,
 } from "./scene";
 
 const SKINS = [
+	"#ffffff",
+	"#f0a878",
 	"#f1c9a5",
 	"#e0a77f",
 	"#c68863",
@@ -517,6 +520,23 @@ export default function MobileStudio() {
 					</Section>
 
 					<Section title="Hands">
+						<div className="mb-2">
+							<Segmented<HandStyle>
+								value={settings.handStyle}
+								options={[
+									["soft", "Soft"],
+									["glove", "Glove"],
+									["illustrated", "Outlined"],
+								]}
+								onChange={(v) =>
+									setSettings((st) => ({
+										...st,
+										handStyle: v,
+										skin: v === "glove" ? "#ffffff" : v === "soft" ? "#f0a878" : "#c68863",
+									}))
+								}
+							/>
+						</div>
 						<Segmented<HandMode>
 							value={settings.mode}
 							options={[

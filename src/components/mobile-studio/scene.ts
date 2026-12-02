@@ -13,10 +13,14 @@ import { buildKeys, type Gesture, type HandMode, sampleKeys, touchStarts } from 
 import { drawLayer, type HandShapes, holderHand, mirror, type P2, pointerHand } from "./hand2d";
 
 export type DeviceStyle = "iphone" | "android" | "minimal";
+export type HandStyle = "soft" | "glove" | "illustrated";
 export type TouchStyle = "circle" | "ripple" | "none";
 
 export interface StudioSettings {
 	mode: HandMode;
+	/** "soft" (painterly) and "illustrated" (outlined): a holding hand + optional tapping hand.
+	 *  "glove": one floating cartoon glove. */
+	handStyle: HandStyle;
 	showHands: boolean;
 	skin: string;
 	device: DeviceStyle;
@@ -32,8 +36,9 @@ export interface StudioSettings {
 
 export const DEFAULT_SETTINGS: StudioSettings = {
 	mode: "right",
+	handStyle: "soft",
 	showHands: true,
-	skin: "#c68863",
+	skin: "#f0a878",
 	device: "iphone",
 	frameColor: "#2b2b2e",
 	background: ["#2a2d8f", "#0d0f3a"],
@@ -121,6 +126,10 @@ export class StudioScene {
 	private aspect = 0;
 	private settings: StudioSettings = DEFAULT_SETTINGS;
 	private gestures: Gesture[] = [];
+	/** Hand mode actually used for timing (the glove always taps with the "pointer"). */
+	private mode: HandMode = "right";
+	/** -1 when the tapping hand is a left hand. */
+	private pointerFlip = 1;
 	private keys = {
 		holder: buildKeys([], "holder", "right"),
 		pointer: buildKeys([], "pointer", "right"),
@@ -161,9 +170,18 @@ export class StudioScene {
 		const prev = this.settings;
 		this.settings = settings;
 		this.gestures = gestures;
+		// The glove does everything itself, like the tapping hand in two-hand mode.
+		this.mode = settings.handStyle === "glove" ? "both" : settings.mode;
+		this.pointerFlip = (
+			settings.handStyle === "glove"
+				? settings.mode === "left"
+				: settings.mode === "right"
+		)
+			? -1
+			: 1;
 		this.keys = {
-			holder: buildKeys(gestures, "holder", settings.mode),
-			pointer: buildKeys(gestures, "pointer", settings.mode),
+			holder: buildKeys(gestures, "holder", this.mode),
+			pointer: buildKeys(gestures, "pointer", this.mode),
 		};
 		const aspect = Math.min(0.75, Math.max(0.4, videoW / videoH || 0.4613));
 		if (aspect !== this.aspect || prev.device !== settings.device || !this.dims) {
@@ -179,7 +197,7 @@ export class StudioScene {
 			this.screenCanvas.height = ch;
 		}
 		this.frameMat.color.set(settings.frameColor);
-		const mirrorHolder = settings.mode === "left" || settings.mode === "both";
+		const mirrorHolder = this.mode === "left" || this.mode === "both";
 		this.rig.rotation.set(-0.05, settings.tilt * 0.35 * (mirrorHolder ? 1 : -1), 0);
 
 		this.renderer.setPixelRatio(1);
@@ -272,19 +290,22 @@ export class StudioScene {
 	/** Shapes of both hands at time `t`, already mirrored to their side. */
 	private hands(t: number): HandShapes[] {
 		if (!this.settings.showHands) return [];
-		const mode = this.settings.mode;
+		const mode = this.mode;
+		const glove = this.settings.handStyle === "glove";
 		// Hands are designed as right hands; flip x into and out of that canonical space.
 		const holderFlip = mode === "left" || mode === "both" ? -1 : 1;
-		const pointerFlip = mode === "right" ? -1 : 1;
+		const pointerFlip = this.pointerFlip;
 		const canon = (p: P2, flip: number): P2 => ({ x: p.x * flip, y: p.y });
 
 		const out: HandShapes[] = [];
-		const hs = mode === "both" ? null : sampleKeys(this.keys.holder, t);
-		const holder = holderHand(
-			this.dims,
-			hs ? { p: canon(this.onGlass(hs.x, hs.y), holderFlip), lift: hs.lift } : null,
-		);
-		out.push(holderFlip < 0 ? mirror(holder) : holder);
+		if (!glove) {
+			const hs = mode === "both" ? null : sampleKeys(this.keys.holder, t);
+			const holder = holderHand(
+				this.dims,
+				hs ? { p: canon(this.onGlass(hs.x, hs.y), holderFlip), lift: hs.lift } : null,
+			);
+			out.push(holderFlip < 0 ? mirror(holder) : holder);
+		}
 
 		const ps = sampleKeys(this.keys.pointer, t);
 		const half = (ps.spread * this.dims.sw) / 2;
@@ -293,6 +314,7 @@ export class StudioScene {
 		const pointer = pointerHand(
 			{ p: { x: center.x + ax.x, y: center.y + ax.y }, lift: ps.lift },
 			ps.spread > 0.001 ? { x: center.x - ax.x, y: center.y - ax.y } : null,
+			glove,
 		);
 		// Parked off screen in single-hand modes until a pinch needs it.
 		if (ps.y < 1.3) out.push(pointerFlip < 0 ? mirror(pointer) : pointer);
@@ -354,10 +376,15 @@ export class StudioScene {
 		const e = front({ x: 1, y: 0 });
 		const ppc = Math.hypot(e.x - o.x, e.y - o.y);
 		const skin = this.settings.skin;
-		for (const h of hands)
-			drawLayer(ctx, this.scratch, h.back, [], behind, ppc * 0.94, skin, false);
+		const hs = this.settings.handStyle;
+		const style = hs === "illustrated" ? "outlined" : hs;
+		for (const h of hands) {
+			drawLayer(ctx, this.scratch, h.back, [], behind, ppc * 0.94, skin, false, [], style);
+		}
 		ctx.drawImage(this.glCanvas, 0, 0, W, H);
-		for (const h of hands) drawLayer(ctx, this.scratch, h.front, h.nails, front, ppc, skin, true);
+		for (const h of hands) {
+			drawLayer(ctx, this.scratch, h.front, h.nails, front, ppc, skin, true, h.cuffs, style);
+		}
 	}
 
 	private paintScreen(t: number, frame: CanvasImageSource | null, tips: Tip[]) {
@@ -413,38 +440,72 @@ export class StudioScene {
 				ctx.arc(m.x * W, m.y * H, (22 + 34 * k) * unit, 0, Math.PI * 2);
 				ctx.stroke();
 			}
+			// Soft trails behind moving fingers (scrolls, swipes, pinches).
+			ctx.save();
+			ctx.filter = `blur(${Math.round(6 * unit)}px)`;
+			ctx.lineCap = "round";
+			ctx.strokeStyle = st.touchColor;
+			for (const trail of this.trails(t)) {
+				for (let k = 1; k < trail.length; k++) {
+					const f = 1 - k / trail.length;
+					ctx.globalAlpha = 0.45 * f;
+					ctx.lineWidth = 40 * unit * (0.35 + 0.65 * f);
+					ctx.beginPath();
+					ctx.moveTo(trail[k - 1][0] * W, trail[k - 1][1] * H);
+					ctx.lineTo(trail[k][0] * W, trail[k][1] * H);
+					ctx.stroke();
+				}
+			}
+			ctx.restore();
 			if (st.touchStyle === "circle") {
-				const states = [
-					...(st.mode === "both" ? [] : [sampleKeys(this.keys.holder, t)]),
-					sampleKeys(this.keys.pointer, t),
-				];
-				for (const s of states) {
-					if (s.lift > 0.04) continue;
-					// Same pinch axis as hands(), in screen units; mirrored for a left pointing hand.
-					const half = s.spread / 2;
-					const ax = PINCH_AXIS.x * half * (st.mode === "right" ? -1 : 1);
-					const ay = (PINCH_AXIS.y * half * sw) / sh;
-					const points =
-						s.spread > 0.001
-							? [
-									[s.x + ax, s.y - ay],
-									[s.x - ax, s.y + ay],
-								]
-							: [[s.x, s.y]];
-					for (const [x, y] of points) {
-						ctx.globalAlpha = 0.42;
-						ctx.beginPath();
-						ctx.arc(x * W, y * H, 21 * unit, 0, Math.PI * 2);
-						ctx.fill();
-						ctx.globalAlpha = 0.8;
-						ctx.lineWidth = 1.5 * unit;
-						ctx.stroke();
-					}
+				for (const [x, y] of this.touching(t)) {
+					ctx.globalAlpha = 0.42;
+					ctx.beginPath();
+					ctx.arc(x * W, y * H, 21 * unit, 0, Math.PI * 2);
+					ctx.fill();
+					ctx.globalAlpha = 0.8;
+					ctx.lineWidth = 1.5 * unit;
+					ctx.stroke();
 				}
 			}
 		}
 		ctx.restore();
 		this.screenTex.needsUpdate = true;
+	}
+
+	/** Screen points (0..1) of the fingertips on the glass at `t`, per finger. */
+	private touching(t: number): [number, number][] {
+		const { sw, sh } = this.dims;
+		const states = [
+			...(this.mode === "both" ? [] : [sampleKeys(this.keys.holder, t)]),
+			sampleKeys(this.keys.pointer, t),
+		];
+		const out: [number, number][] = [];
+		for (const s of states) {
+			if (s.lift > 0.04) continue;
+			if (s.spread <= 0.001) {
+				out.push([s.x, s.y]);
+				continue;
+			}
+			// Same pinch axis as hands(), in screen units; mirrored for a left pointing hand.
+			const half = s.spread / 2;
+			const ax = PINCH_AXIS.x * half * this.pointerFlip;
+			const ay = (PINCH_AXIS.y * half * sw) / sh;
+			out.push([s.x + ax, s.y - ay], [s.x - ax, s.y + ay]);
+		}
+		return out;
+	}
+
+	/** Recent positions of each finger still on the glass, newest first. */
+	private trails(t: number): [number, number][][] {
+		const now = this.touching(t);
+		const trails = now.map((p) => [p]);
+		for (let k = 1; k <= 16; k++) {
+			const then = this.touching(t - k * 0.02);
+			if (then.length !== now.length) break;
+			then.forEach((p, i) => trails[i].push(p));
+		}
+		return trails.filter((tr) => tr.length > 2);
 	}
 
 	/** Screen coordinates (0..1) under a click on the output canvas, or null off the screen. */

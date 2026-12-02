@@ -158,7 +158,7 @@ export function restPosition(actor: Actor, mode: HandMode): FingerState {
 		// Thumb rests over the lower edge of the screen on its own side.
 		return { x: mode === "left" ? 0.58 : 0.42, y: 0.58, lift: 0.8, spread: 0 };
 	}
-	if (mode === "both") return { x: 0.72, y: 0.92, lift: 1.6, spread: 0 };
+	if (mode === "both") return { x: 0.74, y: 0.9, lift: 1.6, spread: 0 };
 	// Single-hand modes only bring the other hand in for pinches: park it off screen.
 	return { x: mode === "left" ? 1.6 : -0.6, y: 1.5, lift: 2.5, spread: 0 };
 }

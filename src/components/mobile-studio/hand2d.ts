@@ -26,6 +26,8 @@ export interface HandShapes {
 	nails: { at: P2; dir: P2; r: number }[];
 	/** Fingertips touching or hovering the glass, for screen shadows: tip, joint before it, lift. */
 	tips: { tip: P2; joint: P2; lift: number }[];
+	/** Glove cuffs: centre, direction toward the arm, half-width and half-depth of the opening. */
+	cuffs: { at: P2; dir: P2; rx: number; ry: number }[];
 }
 
 export interface Dims {
@@ -111,42 +113,89 @@ export function holderHand(d: Dims, target: { p: P2; lift: number } | null): Han
 	const dir = norm(sub(tip, mid));
 	nails.push({ at: add(tip, dir, -0.35), dir, r: 0.62 * swell });
 	if (target) tips.push({ tip, joint: mid, lift: target.lift });
-	return { back, front, nails, tips };
+	return { back, front, nails, tips, cuffs: [] };
 }
 
 /** Right hand pointing with the index finger, from the lower right. `index` is the fingertip
- *  target; `thumb`, when set, is where the thumb tip goes (pinching). */
-export function pointerHand(index: { p: P2; lift: number }, thumb: P2 | null): HandShapes {
+ *  target; `thumb`, when set, is where the thumb tip goes (pinching). A `glove` hand is the
+ *  cartoon kind: chunkier fingers, no forearm, a cuff at the wrist. */
+export function pointerHand(
+	index: { p: P2; lift: number },
+	thumb: P2 | null,
+	glove = false,
+): HandShapes {
+	if (!glove) return pointerShapes(index, thumb, false);
+	// The glove is a smaller, icon-like hand: build it at full size, then shrink it about the
+	// fingertip (the pinch target is mapped into the unshrunk space first so it still lands).
+	const s = GLOVE_SCALE;
+	const tip = index.p;
+	const grow = (p: P2): P2 => add(tip, sub(p, tip), 1 / s);
+	const shrink = (p: P2): P2 => add(tip, sub(p, tip), s);
+	const h = pointerShapes(index, thumb && grow(thumb), true);
+	const sc = (c: Capsule): Capsule => ({
+		a: shrink(c.a),
+		b: shrink(c.b),
+		ra: c.ra * s,
+		rb: c.rb * s,
+	});
+	return {
+		back: [],
+		front: h.front.map(sc),
+		nails: [],
+		tips: h.tips.map((t) => ({ ...t, tip: shrink(t.tip), joint: shrink(t.joint) })),
+		cuffs: h.cuffs.map((c) => ({ ...c, at: shrink(c.at), rx: c.rx * s, ry: c.ry * s })),
+	};
+}
+
+const GLOVE_SCALE = 0.55;
+
+function pointerShapes(
+	index: { p: P2; lift: number },
+	thumb: P2 | null,
+	glove: boolean,
+): HandShapes {
 	const d = norm({ x: -0.42, y: 1 }); // finger direction
 	const right = { x: -perp(d).x, y: -perp(d).y }; // toward the pinky side
+	const k = glove ? 1.3 : 1; // finger thickness
 	const swell = 1 + Math.max(0, index.lift) * 0.05;
 	const tip = index.p;
 	const dip = add(add(tip, d, -2.3), right, 0.12);
 	const mcp = add(add(tip, d, -6.6), right, 0.45);
 	const fist = add(add(mcp, d, -2.9), right, 2.3);
 	const front: Capsule[] = [
-		cap(add(fist, d, -3), add(add(fist, d, -24), right, 6), 3.1, 3.5),
-		cap(add(fist, right, -0.8), add(fist, right, 1.0), 3.5, 3.3),
+		...(glove ? [] : [cap(add(fist, d, -3), add(add(fist, d, -24), right, 6), 3.1, 3.5)]),
+		cap(
+			add(fist, right, -0.8),
+			add(fist, right, 1.0),
+			3.5 * (glove ? 1.08 : 1),
+			3.3 * (glove ? 1.08 : 1),
+		),
 		// Curled fingers: knuckle row along the top of the fist.
-		cap(add(mcp, right, 1.75), add(add(mcp, right, 1.6), d, -2.2), 1.05, 1.0),
-		cap(add(add(mcp, right, 3.3), d, -0.5), add(add(mcp, right, 3.1), d, -2.6), 1.0, 0.95),
-		cap(add(add(mcp, right, 4.6), d, -1.4), add(add(mcp, right, 4.3), d, -3.2), 0.88, 0.85),
-		cap(mcp, dip, 1.05, 0.95),
-		cap(dip, tip, 0.95 * swell, 0.86 * swell),
+		cap(add(mcp, right, 1.75), add(add(mcp, right, 1.6), d, -2.2), 1.05 * k, 1.0 * k),
+		cap(add(add(mcp, right, 3.3), d, -0.5), add(add(mcp, right, 3.1), d, -2.6), 1.0 * k, 0.95 * k),
+		cap(add(add(mcp, right, 4.6), d, -1.4), add(add(mcp, right, 4.3), d, -3.2), 0.88 * k, 0.85 * k),
+		cap(mcp, dip, 1.05 * k, 0.95 * k),
+		cap(dip, tip, 0.95 * k * swell, 0.86 * k * swell),
 	];
-	const nails: HandShapes["nails"] = [{ at: add(tip, d, -0.4), dir: d, r: 0.55 * swell }];
+	const nails: HandShapes["nails"] = glove
+		? []
+		: [{ at: add(tip, d, -0.4), dir: d, r: 0.55 * swell }];
 	const tips: HandShapes["tips"] = [{ tip, joint: dip, lift: index.lift }];
 
 	const thumbBase = add(add(fist, right, -3.2), d, -1.2);
 	const aim = thumb ?? add(add(mcp, right, -1.2), d, -1.0);
 	const t = twoBone(thumbBase, aim, 3.4, 2.9, 1);
-	front.push(cap(thumbBase, t.mid, 1.45, 1.2), cap(t.mid, t.tip, 1.15, 1.0));
+	front.push(cap(thumbBase, t.mid, 1.45 * k, 1.2 * k), cap(t.mid, t.tip, 1.15 * k, 1.0 * k));
 	if (thumb) {
 		const td = norm(sub(t.tip, t.mid));
-		nails.push({ at: add(t.tip, td, -0.35), dir: td, r: 0.58 });
+		if (!glove) nails.push({ at: add(t.tip, td, -0.35), dir: td, r: 0.58 });
 		tips.push({ tip: t.tip, joint: t.mid, lift: index.lift });
 	}
-	return { back: [], front, nails, tips };
+	const arm = norm(add(d, right, -0.45));
+	const cuffs = glove
+		? [{ at: add(add(fist, d, -3.4), right, 0.9), dir: { x: -arm.x, y: -arm.y }, rx: 3.1, ry: 1.7 }]
+		: [];
+	return { back: [], front, nails, tips, cuffs };
 }
 
 export function mirror(h: HandShapes): HandShapes {
@@ -157,6 +206,7 @@ export function mirror(h: HandShapes): HandShapes {
 		front: h.front.map(mc),
 		nails: h.nails.map((n) => ({ ...n, at: m(n.at), dir: m(n.dir) })),
 		tips: h.tips.map((t) => ({ ...t, tip: m(t.tip), joint: m(t.joint) })),
+		cuffs: h.cuffs.map((c) => ({ ...c, at: m(c.at), dir: m(c.dir) })),
 	};
 }
 
@@ -185,6 +235,39 @@ function capsulePath(ctx: CanvasRenderingContext2D, a: P2, b: P2, ra: number, rb
 	ctx.closePath();
 }
 
+export type DrawStyle = "outlined" | "soft" | "glove";
+
+let grainCanvas: HTMLCanvasElement | null = null;
+
+/** Deterministic noise tile (same grain in preview and export). */
+function grain(): HTMLCanvasElement {
+	if (grainCanvas) return grainCanvas;
+	const c = document.createElement("canvas");
+	c.width = c.height = 128;
+	const g = c.getContext("2d") as CanvasRenderingContext2D;
+	const img = g.createImageData(128, 128);
+	let seed = 1234567;
+	for (let i = 0; i < img.data.length; i += 4) {
+		seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+		const v = seed & 255;
+		img.data[i] = img.data[i + 1] = img.data[i + 2] = v;
+		img.data[i + 3] = 255;
+	}
+	g.putImageData(img, 0, 0);
+	grainCanvas = c;
+	return c;
+}
+
+/** Darker and warmer (toward red/orange), like skin in shadow. */
+function warm(hex: string, k: number): string {
+	const n = Number.parseInt(hex.slice(1), 16);
+	const r = (n >> 16) & 255;
+	const gr = (n >> 8) & 255;
+	const b = n & 255;
+	const f = 1 + k;
+	return `rgb(${Math.round(Math.min(255, r * (f + 0.12)))},${Math.round(gr * f * 0.92)},${Math.round(b * f * 0.8)})`;
+}
+
 function shade(hex: string, k: number): string {
 	const n = Number.parseInt(hex.slice(1), 16);
 	const ch = (v: number) => Math.round(k < 0 ? v * (1 + k) : v + (255 - v) * k);
@@ -201,7 +284,11 @@ export function drawLayer(
 	pxPerCm: number,
 	skin: string,
 	dropShadow: boolean,
+	cuffs: HandShapes["cuffs"] = [],
+	style: DrawStyle = "outlined",
 ) {
+	const glove = style === "glove";
+	const soft = style === "soft";
 	if (capsules.length === 0) return;
 	if (scratch.width !== out.canvas.width || scratch.height !== out.canvas.height) {
 		scratch.width = out.canvas.width;
@@ -222,12 +309,40 @@ export function drawLayer(
 			capsulePath(ctx, add(c.a, shift), add(c.b, shift), c.ra * scale + grow, c.rb * scale + grow);
 	};
 
-	// Outline, then body.
-	path(line);
-	ctx.fillStyle = shade(skin, -0.42);
-	ctx.fill("nonzero");
+	// Outline (not for the soft painterly style), then body.
+	const outline = glove ? "rgb(150,168,192)" : shade(skin, -0.42);
+	const shadowTone = glove ? "rgb(196,210,230)" : soft ? warm(skin, -0.32) : shade(skin, -0.28);
+	if (!soft) {
+		path(line);
+		ctx.fillStyle = outline;
+		ctx.fill("nonzero");
+	}
 	path(0);
-	ctx.fillStyle = skin;
+	if (soft) {
+		// Painterly: light from above, warm and saturated where the hand turns away.
+		const ys = px.flatMap((c) => [c.a.y - c.ra, c.b.y - c.rb, c.a.y + c.ra, c.b.y + c.rb]);
+		const g = ctx.createLinearGradient(0, Math.min(...ys), 0, Math.max(...ys));
+		g.addColorStop(0, shade(skin, 0.28));
+		g.addColorStop(0.45, skin);
+		g.addColorStop(1, warm(skin, -0.28));
+		ctx.fillStyle = g;
+	} else if (glove) {
+		// Satin glove: light from the upper left across the whole silhouette.
+		const xs = px.flatMap((c) => [c.a.x, c.b.x]);
+		const ys = px.flatMap((c) => [c.a.y, c.b.y]);
+		const g = ctx.createLinearGradient(
+			Math.min(...xs),
+			Math.min(...ys),
+			Math.max(...xs),
+			Math.max(...ys),
+		);
+		g.addColorStop(0, shade(skin, 0.5));
+		g.addColorStop(0.55, skin);
+		g.addColorStop(1, shade(skin, -0.1));
+		ctx.fillStyle = g;
+	} else {
+		ctx.fillStyle = skin;
+	}
 	ctx.fill("nonzero");
 
 	// Soft form shading, clipped to the body: shadow on the lower right, light on the upper left.
@@ -235,15 +350,25 @@ export function drawLayer(
 	path(0);
 	ctx.clip("nonzero");
 	ctx.filter = `blur(${Math.round(pxPerCm * 0.55)}px)`;
-	ctx.globalAlpha = 0.55;
+	ctx.globalAlpha = glove ? 0.32 : soft ? 0.7 : 0.55;
 	path(-pxPerCm * 0.1, { x: pxPerCm * 0.45, y: pxPerCm * 0.55 }, 0.95);
 	ctx.lineWidth = pxPerCm * 0.7;
-	ctx.strokeStyle = shade(skin, -0.28);
+	ctx.strokeStyle = shadowTone;
 	ctx.stroke();
-	ctx.globalAlpha = 0.6;
-	path(-pxPerCm * 0.35, { x: -pxPerCm * 0.22, y: -pxPerCm * 0.28 }, 0.7);
-	ctx.fillStyle = shade(skin, 0.3);
-	ctx.fill("nonzero");
+	if (!glove) {
+		ctx.globalAlpha = soft ? 0.45 : 0.6;
+		path(-pxPerCm * 0.35, { x: -pxPerCm * 0.22, y: -pxPerCm * 0.28 }, 0.7);
+		ctx.fillStyle = shade(skin, soft ? 0.4 : 0.3);
+		ctx.fill("nonzero");
+	}
+	if (soft) {
+		// Fine film grain, like a printed illustration.
+		ctx.filter = "none";
+		ctx.globalAlpha = 0.16;
+		ctx.globalCompositeOperation = "overlay";
+		ctx.fillStyle = ctx.createPattern(grain(), "repeat") as CanvasPattern;
+		ctx.fillRect(0, 0, scratch.width, scratch.height);
+	}
 	ctx.restore();
 
 	for (const n of nails) {
@@ -258,6 +383,48 @@ export function drawLayer(
 		ctx.globalAlpha = 1;
 		ctx.lineWidth = line * 0.6;
 		ctx.strokeStyle = shade(skin, -0.25);
+		ctx.stroke();
+	}
+
+	for (const c of cuffs) {
+		const at = project(c.at);
+		const toward = project(add(c.at, c.dir, 1));
+		const ang = Math.atan2(toward.y - at.y, toward.x - at.x) + Math.PI / 2;
+		const rx = c.rx * pxPerCm;
+		const ry = c.ry * pxPerCm;
+		const ux = Math.cos(ang - Math.PI / 2);
+		const uy = Math.sin(ang - Math.PI / 2);
+		// Cuff band, then the opening seen at an angle.
+		ctx.beginPath();
+		ctx.ellipse(at.x, at.y, rx + line, ry + line, ang, 0, Math.PI * 2);
+		ctx.fillStyle = outline;
+		ctx.fill();
+		ctx.beginPath();
+		ctx.ellipse(at.x, at.y, rx, ry, ang, 0, Math.PI * 2);
+		const g = ctx.createLinearGradient(
+			at.x - ux * ry,
+			at.y - uy * ry,
+			at.x + ux * ry,
+			at.y + uy * ry,
+		);
+		g.addColorStop(0, shade(skin, 0.4));
+		g.addColorStop(1, shadowTone);
+		ctx.fillStyle = g;
+		ctx.fill();
+		ctx.beginPath();
+		ctx.ellipse(
+			at.x + ux * ry * 0.18,
+			at.y + uy * ry * 0.18,
+			rx * 0.68,
+			ry * 0.58,
+			ang,
+			0,
+			Math.PI * 2,
+		);
+		ctx.fillStyle = shadowTone;
+		ctx.fill();
+		ctx.lineWidth = line * 0.7;
+		ctx.strokeStyle = outline;
 		ctx.stroke();
 	}
 
