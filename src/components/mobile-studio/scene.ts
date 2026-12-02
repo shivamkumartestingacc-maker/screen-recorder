@@ -195,6 +195,8 @@ export class StudioScene {
 		if (this.screenCanvas.width !== cw || this.screenCanvas.height !== ch) {
 			this.screenCanvas.width = cw;
 			this.screenCanvas.height = ch;
+			// The GPU copy keeps its old size unless the texture is re-created.
+			this.screenTex.dispose();
 		}
 		this.frameMat.color.set(settings.frameColor);
 		const mirrorHolder = this.mode === "left" || this.mode === "both";

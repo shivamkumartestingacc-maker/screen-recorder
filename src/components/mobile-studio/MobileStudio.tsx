@@ -72,7 +72,14 @@ function formatTime(t: number) {
 	return `${m}:${s}`;
 }
 
-export default function MobileStudio() {
+/** A recording to open on start, with gestures already placed (used by the web demo). */
+export interface StudioDemo {
+	url: string;
+	name: string;
+	gestures: Gesture[];
+}
+
+export default function MobileStudio({ demo }: { demo?: StudioDemo } = {}) {
 	const [file, setFile] = useState<File | null>(null);
 	const [url, setUrl] = useState<string | null>(null);
 	const [settings, setSettings] = useState<StudioSettings>(DEFAULT_SETTINGS);
@@ -164,6 +171,23 @@ export default function MobileStudio() {
 		setSelected(null);
 		setPlaying(false);
 	}, []);
+
+	useEffect(() => {
+		if (!demo) return;
+		let cancelled = false;
+		fetch(demo.url)
+			.then((r) => r.blob())
+			.then((blob) => {
+				if (cancelled) return;
+				const f = new File([blob], demo.name, { type: blob.type || "video/mp4" });
+				openFile(f);
+				if (!load(f)) setGestures(demo.gestures);
+			})
+			.catch((err) => setError(`Couldn't load the demo video: ${(err as Error).message}`));
+		return () => {
+			cancelled = true;
+		};
+	}, [demo, openFile]);
 
 	const onDrop = (e: React.DragEvent) => {
 		e.preventDefault();
@@ -656,6 +680,9 @@ export default function MobileStudio() {
 					src={url}
 					className="hidden"
 					playsInline
+					loop
+					muted={!!demo && file?.name === demo.name}
+					autoPlay={!!demo && file?.name === demo.name}
 					onLoadedMetadata={(e) => {
 						const v = e.currentTarget;
 						setDuration(v.duration);
