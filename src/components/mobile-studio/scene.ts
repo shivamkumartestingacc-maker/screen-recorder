@@ -28,6 +28,10 @@ export interface StudioSettings {
 	background: [string, string];
 	touchStyle: TouchStyle;
 	touchColor: string;
+	/** Draw an iOS status bar (time, signal, Wi-Fi, battery) over the top of the recording. */
+	statusBar: boolean;
+	/** Blur (px at 1080 wide) applied to a background image or video. */
+	backdropBlur: number;
 	tilt: number; // -1..1, rotates the phone slightly toward one side
 	zoom: number; // 0.6..1.6
 	width: number;
@@ -40,18 +44,20 @@ export const DEFAULT_SETTINGS: StudioSettings = {
 	showHands: true,
 	skin: "#f0a878",
 	device: "iphone",
-	frameColor: "#2b2b2e",
+	frameColor: "#4b4255",
 	background: ["#2a2d8f", "#0d0f3a"],
 	touchStyle: "circle",
 	touchColor: "#ffffff",
-	tilt: 0.25,
+	statusBar: false,
+	backdropBlur: 0,
+	tilt: 0,
 	zoom: 1,
 	width: 1080,
 	height: 1920,
 };
 
 const SCREEN_W = 6.8;
-const BEZEL = 0.24;
+const BEZEL = 0.33;
 const DEPTH = 0.82;
 const HOVER = 1.5; // fingertip height above the glass at lift = 1
 
@@ -96,6 +102,62 @@ interface PhoneDims {
 
 /** Pinch axis (thumb → index) of the right pointing hand, in phone space. */
 const PINCH_AXIS = new THREE.Vector2(0.42, 0.9).normalize();
+
+function mediaSize(m: CanvasImageSource | null): [number, number] {
+	if (!m) return [0, 0];
+	if (m instanceof HTMLVideoElement) return [m.videoWidth, m.videoHeight];
+	if (m instanceof HTMLImageElement) return [m.naturalWidth, m.naturalHeight];
+	const c = m as { width: number; height: number };
+	return [c.width, c.height];
+}
+
+/** iOS-style status bar: 9:41, cellular, Wi-Fi, battery. Ink is black or white, whichever reads
+ *  better on the top of the recording. */
+function drawStatusBar(ctx: CanvasRenderingContext2D, W: number) {
+	const u = W / 393; // iOS points
+	const { data } = ctx.getImageData(0, 0, W, Math.round(50 * u));
+	let lum = 0;
+	for (let i = 0; i < data.length; i += 64)
+		lum += data[i] * 0.3 + data[i + 1] * 0.59 + data[i + 2] * 0.11;
+	const ink = lum / (data.length / 64) > 140 ? "#000" : "#fff";
+	const y = 33 * u;
+	ctx.save();
+	ctx.fillStyle = ink;
+	ctx.strokeStyle = ink;
+	ctx.font = `600 ${17 * u}px -apple-system, "SF Pro Text", "Inter", system-ui, sans-serif`;
+	ctx.textAlign = "center";
+	ctx.textBaseline = "middle";
+	ctx.fillText("9:41", 67 * u, y);
+	// Cellular bars.
+	for (let i = 0; i < 4; i++) {
+		const h = (4 + i * 2.4) * u;
+		ctx.beginPath();
+		ctx.roundRect(282 * u + i * 4.6 * u, y + 5.5 * u - h, 3 * u, h, 0.8 * u);
+		ctx.fill();
+	}
+	// Wi-Fi: three arcs and a dot.
+	ctx.lineCap = "round";
+	ctx.lineWidth = 2.1 * u;
+	for (let i = 0; i < 3; i++) {
+		ctx.beginPath();
+		ctx.arc(312 * u, y + 5 * u, (3.5 + i * 3.6) * u, Math.PI * 1.25, Math.PI * 1.75);
+		ctx.stroke();
+	}
+	// Battery.
+	ctx.lineWidth = 1 * u;
+	ctx.globalAlpha = 0.4;
+	ctx.beginPath();
+	ctx.roundRect(328 * u, y - 6 * u, 25 * u, 12 * u, 3.5 * u);
+	ctx.stroke();
+	ctx.beginPath();
+	ctx.roundRect(354.5 * u, y - 2 * u, 1.6 * u, 4 * u, 0.8 * u);
+	ctx.fill();
+	ctx.globalAlpha = 1;
+	ctx.beginPath();
+	ctx.roundRect(330 * u, y - 4 * u, 21 * u, 8 * u, 2 * u);
+	ctx.fill();
+	ctx.restore();
+}
 
 interface Tip {
 	p: THREE.Vector3;
@@ -265,6 +327,18 @@ export class StudioScene {
 			const island = new THREE.Mesh(roundedRectGeometry(iw, ih, ih / 2 - 0.001), black);
 			island.position.set(0, sh / 2 - sw * 0.03 - ih / 2, zf + 0.006);
 			this.phone.add(island);
+			// Front camera lens at the right end of the island.
+			const lens = new THREE.Mesh(
+				new THREE.CircleGeometry(ih * 0.22, 24),
+				new THREE.MeshBasicMaterial({ color: 0x141a3a }),
+			);
+			lens.position.set(iw / 2 - ih / 2, island.position.y, zf + 0.007);
+			const glint = new THREE.Mesh(
+				new THREE.CircleGeometry(ih * 0.07, 16),
+				new THREE.MeshBasicMaterial({ color: 0x3a4a9a }),
+			);
+			glint.position.set(lens.position.x - ih * 0.05, lens.position.y + ih * 0.05, zf + 0.008);
+			this.phone.add(lens, glint);
 		} else if (device === "android") {
 			const hole = new THREE.Mesh(new THREE.CircleGeometry(sw * 0.032, 32), black);
 			hole.position.set(0, sh / 2 - sw * 0.06, zf + 0.006);
@@ -334,7 +408,9 @@ export class StudioScene {
 	}
 
 	/** Draws frame `t` with `frame` as the phone screen content. */
-	render(t: number, frame: CanvasImageSource | null) {
+	/** `backdrop`, when set, is an image or video frame drawn behind the phone instead of the
+	 *  gradient background. */
+	render(t: number, frame: CanvasImageSource | null, backdrop: CanvasImageSource | null = null) {
 		if (!this.dims) return;
 		const { zf, zb } = this.dims;
 		const hands = this.hands(t);
@@ -371,6 +447,16 @@ export class StudioScene {
 		bg.addColorStop(1, c1);
 		ctx.fillStyle = bg;
 		ctx.fillRect(0, 0, W, H);
+		const [bw, bh] = mediaSize(backdrop);
+		if (backdrop && bw && bh) {
+			// Cover the frame; overscan a little when blurred so the edges stay solid.
+			const blur = (this.settings.backdropBlur * W) / 1080;
+			const s = Math.max(W / bw, H / bh) * (blur > 0 ? 1.08 : 1);
+			ctx.save();
+			if (blur > 0) ctx.filter = `blur(${blur}px)`;
+			ctx.drawImage(backdrop, (W - bw * s) / 2, (H - bh * s) / 2, bw * s, bh * s);
+			ctx.restore();
+		}
 
 		const front = this.project(zf + 1);
 		const behind = this.project(zb - 1.5);
@@ -396,12 +482,12 @@ export class StudioScene {
 		ctx.save();
 		ctx.fillStyle = "#000";
 		ctx.fillRect(0, 0, W, H);
-		if (frame) {
-			const fw = (frame as HTMLVideoElement).videoWidth || (frame as HTMLCanvasElement).width;
-			const fh = (frame as HTMLVideoElement).videoHeight || (frame as HTMLCanvasElement).height;
+		const [fw, fh] = mediaSize(frame);
+		if (frame && fw && fh) {
 			const s = Math.max(W / fw, H / fh);
 			ctx.drawImage(frame, (W - fw * s) / 2, (H - fh * s) / 2, fw * s, fh * s);
 		}
+		if (this.settings.statusBar) drawStatusBar(ctx, W);
 		const { sw, sh, zf } = this.dims;
 		const px = W / sw;
 		const toCanvas = (p: THREE.Vector3) => [(p.x / sw + 0.5) * W, (0.5 - p.y / sh) * H] as const;

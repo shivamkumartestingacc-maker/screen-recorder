@@ -151,12 +151,12 @@ function contactKeys(g: Gesture): Key[] {
 const APPROACH = 0.4; // seconds to travel from rest to the hover point
 const DESCEND = 0.14; // seconds from hover to contact
 const RELEASE = 0.16; // seconds from release to hover
-const HOME_GAP = 1.5; // idle gap after which the finger returns to rest
+const HOME_GAP = 0.45; // idle gap after which the finger returns to rest (off the screen)
 
 export function restPosition(actor: Actor, mode: HandMode): FingerState {
 	if (actor === "holder") {
-		// Thumb rests over the lower edge of the screen on its own side.
-		return { x: mode === "left" ? 0.58 : 0.42, y: 0.58, lift: 0.8, spread: 0 };
+		// Thumb rests along the phone's side, off the screen, so nothing hides the content.
+		return { x: mode === "left" ? -0.06 : 1.06, y: 0.42, lift: 0, spread: 0 };
 	}
 	if (mode === "both") return { x: 0.74, y: 0.9, lift: 1.6, spread: 0 };
 	// Single-hand modes only bring the other hand in for pinches: park it off screen.

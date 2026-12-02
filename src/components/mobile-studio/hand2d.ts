@@ -73,7 +73,7 @@ const THUMB = { l1: 3.7, l2: 3.0 };
 export function holderHand(d: Dims, target: { p: P2; lift: number } | null): HandShapes {
 	const { W, H } = d;
 	// Slide the hand up for high targets, so the thumb can reach them.
-	const base0: P2 = { x: W + 0.15, y: -H * 0.4 };
+	const base0: P2 = { x: W + 0.75, y: -H * 0.4 };
 	const need = target ? target.p.y - (base0.y + THUMB.l1 + THUMB.l2 - 2.2) : 0;
 	const up = Math.max(0, Math.min(H * 1.05, need));
 	const base = add(base0, { x: 0, y: up });
@@ -96,22 +96,23 @@ export function holderHand(d: Dims, target: { p: P2; lift: number } | null): Han
 		const r = [0.76, 0.8, 0.76, 0.66][i];
 		const knuckle: P2 = { x: -W - 0.15, y: y - 0.55 };
 		back.push(cap({ x: -W + 1.5, y: y - 1.1 }, knuckle, r * 1.05, r));
-		const tipEnd: P2 = { x: -W + 0.42 - (i === 3 ? 0.15 : 0), y: y + 0.12 };
+		// Fingertips stop on the metal rim: they never cover the screen.
+		const tipEnd: P2 = { x: -W + 0.06 - (i === 3 ? 0.1 : 0), y: y + 0.12 };
 		front.push(cap({ x: -W - 0.55, y: y - 0.25 }, tipEnd, r, r * 0.88));
 		nails.push({ at: add(tipEnd, { x: -0.25, y: 0.02 }), dir: { x: 1, y: 0.2 }, r: r * 0.55 });
 	});
 
 	// Ball of the thumb over the right edge.
-	front.push(cap({ x: W + 1.4, y: -H * 0.72 + up }, add(base, { x: 0.25, y: -0.6 }), 2.2, 1.55));
+	front.push(cap({ x: W + 1.9, y: -H * 0.75 + up }, add(base, { x: 0.65, y: -0.7 }), 1.9, 1.4));
 
 	const tips: HandShapes["tips"] = [];
-	const aim = target ? target.p : { x: W + 0.05, y: base.y + 5.2 };
+	const aim = target ? target.p : { x: W + 0.1, y: base.y + 5.2 };
 	const { mid, tip } = twoBone(base, aim, THUMB.l1, THUMB.l2, -1);
 	const swell = target ? 1 + Math.max(0, target.lift) * 0.06 : 1;
-	front.push(cap(base, mid, 1.42, 1.2));
-	front.push(cap(mid, tip, 1.2 * swell, 1.05 * swell));
+	front.push(cap(base, mid, 1.22, 1.02));
+	front.push(cap(mid, tip, 1.02 * swell, 0.9 * swell));
 	const dir = norm(sub(tip, mid));
-	nails.push({ at: add(tip, dir, -0.35), dir, r: 0.62 * swell });
+	nails.push({ at: add(tip, dir, -0.3), dir, r: 0.53 * swell });
 	if (target) tips.push({ tip, joint: mid, lift: target.lift });
 	return { back, front, nails, tips, cuffs: [] };
 }
@@ -381,9 +382,11 @@ export function drawLayer(
 		ctx.globalAlpha = 0.6;
 		ctx.fill();
 		ctx.globalAlpha = 1;
-		ctx.lineWidth = line * 0.6;
-		ctx.strokeStyle = shade(skin, -0.25);
-		ctx.stroke();
+		if (!soft) {
+			ctx.lineWidth = line * 0.6;
+			ctx.strokeStyle = shade(skin, -0.25);
+			ctx.stroke();
+		}
 	}
 
 	for (const c of cuffs) {

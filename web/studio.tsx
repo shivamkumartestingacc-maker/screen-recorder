@@ -7,6 +7,7 @@ import MobileStudio from "../src/components/mobile-studio/MobileStudio";
 const demo = {
 	url: "demo.mp4",
 	name: "demo-trip-app.mp4",
+	backdrop: "backdrop.jpg",
 	gestures: [
 		{ id: "scroll", type: "scrollUp" as const, t: 0.62, x: 0.52, y: 0.74, duration: 0.5 },
 		{ id: "card", type: "tap" as const, t: 2.42, x: 0.42, y: 0.53 },

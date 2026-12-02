@@ -32,7 +32,8 @@ const SKINS = [
 	"#f6a6a1",
 	"#ededed",
 ];
-const FRAMES = ["#2b2b2e", "#c9c2b6", "#e8e6e1", "#4b5563", "#d4a6a0", "#1e3a8a"];
+// Deep purple, space black, silver, natural titanium, gold, blue.
+const FRAMES = ["#4b4255", "#2b2b2e", "#d9d9de", "#b8b2a7", "#e3cfa6", "#3b4a6b"];
 const BACKGROUNDS: [string, string][] = [
 	["#2a2d8f", "#0d0f3a"],
 	["#f4f5f7", "#b9bec7"],
@@ -77,6 +78,8 @@ export interface StudioDemo {
 	url: string;
 	name: string;
 	gestures: Gesture[];
+	/** Optional image or video shown behind the phone. */
+	backdrop?: string;
 }
 
 export default function MobileStudio({ demo }: { demo?: StudioDemo } = {}) {
@@ -98,6 +101,12 @@ export default function MobileStudio({ demo }: { demo?: StudioDemo } = {}) {
 	const sceneRef = useRef<StudioScene | null>(null);
 	const abortRef = useRef<AbortController | null>(null);
 	const dirtyRef = useRef(true);
+	// Optional image or video behind the phone.
+	const [backdrop, setBackdrop] = useState<{ file: File; url: string; video: boolean } | null>(
+		null,
+	);
+	const backdropImg = useRef<HTMLImageElement>(null);
+	const backdropVideo = useRef<HTMLVideoElement>(null);
 
 	const update = <K extends keyof StudioSettings>(key: K, value: StudioSettings[K]) =>
 		setSettings((s) => ({ ...s, [key]: value }));
@@ -115,10 +124,21 @@ export default function MobileStudio({ demo }: { demo?: StudioDemo } = {}) {
 			const v = videoRef.current;
 			const ready = !!v && v.readyState >= 2;
 			const t = v?.currentTime ?? 0;
-			if (dirtyRef.current || t !== drawn.t || ready !== drawn.ready) {
+			const bgv = backdropVideo.current;
+			const bgImg = backdropImg.current;
+			// A background video loops under the recording, kept in step with it.
+			if (bgv && bgv.readyState >= 2 && bgv.duration > 0) {
+				const want = t % bgv.duration;
+				if (Math.abs(bgv.currentTime - want) > 0.3) bgv.currentTime = want;
+				if (v && !v.paused && bgv.paused) void bgv.play().catch(() => {});
+				if (v?.paused && !bgv.paused) bgv.pause();
+			}
+			const bg =
+				bgv && bgv.readyState >= 2 ? bgv : bgImg?.complete && bgImg.naturalWidth ? bgImg : null;
+			if (dirtyRef.current || t !== drawn.t || ready !== drawn.ready || (bgv && !bgv.paused)) {
 				dirtyRef.current = false;
 				drawn = { t, ready };
-				scene.render(t, ready ? v : null);
+				scene.render(t, ready ? v : null, bg);
 				setTime(t);
 			}
 			raf = requestAnimationFrame(loop);
@@ -182,6 +202,16 @@ export default function MobileStudio({ demo }: { demo?: StudioDemo } = {}) {
 				const f = new File([blob], demo.name, { type: blob.type || "video/mp4" });
 				openFile(f);
 				if (!load(f)) setGestures(demo.gestures);
+			})
+			.then(() => (demo.backdrop ? fetch(demo.backdrop).then((r) => r.blob()) : null))
+			.then((blob) => {
+				if (cancelled || !blob) return;
+				const f = new File([blob], "backdrop", { type: blob.type });
+				setBackdrop({
+					file: f,
+					url: URL.createObjectURL(f),
+					video: blob.type.startsWith("video/"),
+				});
 			})
 			.catch((err) => setError(`Couldn't load the demo video: ${(err as Error).message}`));
 		return () => {
@@ -316,6 +346,7 @@ export default function MobileStudio({ demo }: { demo?: StudioDemo } = {}) {
 				gestures,
 				(p) => setBusy({ label: "Exporting", progress: p }),
 				ctl.signal,
+				backdrop?.file ?? null,
 			);
 			const a = document.createElement("a");
 			a.href = URL.createObjectURL(blob);
@@ -596,6 +627,14 @@ export default function MobileStudio({ demo }: { demo?: StudioDemo } = {}) {
 							value={settings.frameColor}
 							onChange={(c) => update("frameColor", c)}
 						/>
+						<label className="mt-2 flex items-center gap-2">
+							<input
+								type="checkbox"
+								checked={settings.statusBar}
+								onChange={(e) => update("statusBar", e.target.checked)}
+							/>
+							Add status bar (9:41, signal, battery)
+						</label>
 					</Section>
 
 					<Section title="Touch indicator">
@@ -637,6 +676,55 @@ export default function MobileStudio({ demo }: { demo?: StudioDemo } = {}) {
 								onChange={(e) => update("background", [settings.background[0], e.target.value])}
 							/>
 						</div>
+						<div className="mt-2 flex items-center gap-2">
+							<label className="cursor-pointer rounded-md border border-[var(--border)] px-2.5 py-1 hover:bg-[var(--surface-1)]">
+								{backdrop ? "Replace image / video" : "Image or video…"}
+								<input
+									type="file"
+									accept="image/*,video/*"
+									className="hidden"
+									onChange={(e) => {
+										const f = e.target.files?.[0];
+										if (!f) return;
+										setBackdrop((old) => {
+											if (old) URL.revokeObjectURL(old.url);
+											return {
+												file: f,
+												url: URL.createObjectURL(f),
+												video: f.type.startsWith("video/"),
+											};
+										});
+										dirtyRef.current = true;
+									}}
+								/>
+							</label>
+							{backdrop && (
+								<button
+									type="button"
+									className="text-[var(--muted)] underline"
+									onClick={() => {
+										URL.revokeObjectURL(backdrop.url);
+										setBackdrop(null);
+										dirtyRef.current = true;
+									}}
+								>
+									Remove
+								</button>
+							)}
+						</div>
+						{backdrop && (
+							<Row label="Blur">
+								<input
+									type="range"
+									min={0}
+									max={40}
+									step={1}
+									value={settings.backdropBlur}
+									onChange={(e) => update("backdropBlur", Number(e.target.value))}
+									className="h-1.5 w-40 rounded-full bg-[var(--surface-2)] [&::-webkit-slider-thumb]:!bg-[var(--brand)] [&::-webkit-slider-thumb]:!border-[var(--brand)]"
+								/>
+							</Row>
+						)}
 					</Section>
 
 					<Section title="Canvas">
@@ -690,6 +778,30 @@ export default function MobileStudio({ demo }: { demo?: StudioDemo } = {}) {
 					}}
 					onPlay={() => setPlaying(true)}
 					onPause={() => setPlaying(false)}
+				/>
+			)}
+			{backdrop?.video && (
+				<video
+					ref={backdropVideo}
+					src={backdrop.url}
+					className="hidden"
+					muted
+					loop
+					playsInline
+					onLoadedData={() => {
+						dirtyRef.current = true;
+					}}
+				/>
+			)}
+			{backdrop && !backdrop.video && (
+				<img
+					ref={backdropImg}
+					src={backdrop.url}
+					alt=""
+					className="hidden"
+					onLoad={() => {
+						dirtyRef.current = true;
+					}}
 				/>
 			)}
 		</div>

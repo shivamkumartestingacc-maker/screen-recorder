@@ -29,6 +29,7 @@ export async function exportVideo(
 	gestures: Gesture[],
 	onProgress: (fraction: number) => void,
 	signal: AbortSignal,
+	backdrop: File | null = null,
 ): Promise<Blob> {
 	const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
 	const track = await input.getPrimaryVideoTrack();
@@ -62,6 +63,22 @@ export async function exportVideo(
 		}
 	}
 
+	// Background behind the phone: a still image, or a video that loops under the recording.
+	let still: ImageBitmap | null = null;
+	let backdropFrame: ((t: number) => Promise<CanvasImageSource | null>) | null = null;
+	if (backdrop?.type.startsWith("image/")) {
+		still = await createImageBitmap(backdrop);
+	} else if (backdrop) {
+		const bgInput = new Input({ source: new BlobSource(backdrop), formats: ALL_FORMATS });
+		const bgTrack = await bgInput.getPrimaryVideoTrack();
+		if (bgTrack) {
+			const bgDuration = await bgInput.computeDuration();
+			const bgSink = new CanvasSink(bgTrack, { poolSize: 2 });
+			backdropFrame = async (t) =>
+				(await bgSink.getCanvas(bgDuration > 0 ? t % bgDuration : 0))?.canvas ?? null;
+		}
+	}
+
 	await output.start();
 	try {
 		if (audioTrack && audioSource) {
@@ -78,7 +95,11 @@ export async function exportVideo(
 		for await (const wrapped of sink.canvasesAtTimestamps(timestamps)) {
 			if (signal.aborted) throw new DOMException("Export cancelled", "AbortError");
 			const t = timestamps[i];
-			scene.render(t, wrapped?.canvas ?? null);
+			scene.render(
+				t,
+				wrapped?.canvas ?? null,
+				still ?? (backdropFrame ? await backdropFrame(t) : null),
+			);
 			await videoSource.add(t, 1 / EXPORT_FPS);
 			i++;
 			onProgress(i / frames);
