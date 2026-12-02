@@ -90,6 +90,7 @@ import {
 	createNotesWindow,
 	createSourceSelectorWindow,
 	getCameraPreviewWindow,
+	showMobileStudioWindow,
 } from "./windows";
 import { isWindowsUpdatePending } from "./windows-update";
 
@@ -342,6 +343,12 @@ function setupApplicationMenu() {
 					label: mainT("dialogs", "unsavedChanges.newProject") || "New Project",
 					accelerator: "CmdOrCtrl+N",
 					click: () => sendEditorMenuAction("menu-new-project"),
+				},
+				{ type: "separator" as const },
+				{
+					label: "Mobile Studio…",
+					accelerator: "CmdOrCtrl+Shift+M",
+					click: () => showMobileStudioWindow(),
 				},
 				{ type: "separator" as const },
 				{
@@ -764,7 +771,11 @@ async function persistUsagePingEnabled(enabled: boolean) {
 	updateTrayMenu(isRecording);
 }
 
+const FORK_DISABLES_UPSTREAM_SERVICES = true;
+
 function runUsagePing() {
+	// This fork does not report to the upstream OpenScreen analytics project.
+	if (FORK_DISABLES_UPSTREAM_SERVICES) return;
 	void sendUsagePing(app.getPath("userData"), {
 		version: app.getVersion(),
 		os: process.platform,
@@ -888,6 +899,7 @@ async function applyUpdate() {
 }
 
 function startBackgroundUpdateTimer() {
+	if (FORK_DISABLES_UPSTREAM_SERVICES) return;
 	if (backgroundUpdateTimer) return;
 	if (
 		!shouldStartBackgroundUpdateTimer({
@@ -931,6 +943,11 @@ async function probeSelfUpdate(): Promise<UpdateOutcome> {
 }
 
 async function checkForUpdates(onVerdict?: () => void) {
+	// Upstream's releases would replace this fork (and Mobile Studio) with stock OpenScreen.
+	if (FORK_DISABLES_UPSTREAM_SERVICES) {
+		onVerdict?.();
+		return;
+	}
 	if (updateCheckInFlight) {
 		// Another check owns the dialogs; this caller has nothing left to wait for.
 		onVerdict?.();
@@ -1039,6 +1056,10 @@ function updateTrayMenu(recording: boolean = false) {
 					click: () => {
 						showMainWindow();
 					},
+				},
+				{
+					label: "Mobile Studio…",
+					click: () => showMobileStudioWindow(),
 				},
 				...(updateBadge
 					? [

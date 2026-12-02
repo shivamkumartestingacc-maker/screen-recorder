@@ -981,6 +981,48 @@ export function createPermissionsWindow(): BrowserWindow {
 	return win;
 }
 
+let mobileStudioWindow: BrowserWindow | null = null;
+
+/** Mobile Studio: puts a phone recording in a device frame with an animated hand. One window;
+ *  asking again focuses it. */
+export function showMobileStudioWindow(): BrowserWindow {
+	if (mobileStudioWindow && !mobileStudioWindow.isDestroyed()) {
+		mobileStudioWindow.show();
+		mobileStudioWindow.focus();
+		return mobileStudioWindow;
+	}
+	const win = new BrowserWindow({
+		width: 1440,
+		height: 920,
+		minWidth: 1000,
+		minHeight: 680,
+		show: false,
+		title: "Mobile Studio",
+		...(process.platform === "darwin"
+			? { titleBarStyle: "hiddenInset" as const, trafficLightPosition: { x: 14, y: 16 } }
+			: {}),
+		webPreferences: {
+			preload: path.join(__dirname, "preload.mjs"),
+			additionalArguments: [ASSET_BASE_URL_ARG],
+			nodeIntegration: false,
+			contextIsolation: true,
+		},
+	});
+	win.once("ready-to-show", () => win.show());
+	win.on("closed", () => {
+		mobileStudioWindow = null;
+	});
+	if (VITE_DEV_SERVER_URL) {
+		win.loadURL(VITE_DEV_SERVER_URL + "?windowType=mobile-studio");
+	} else {
+		win.loadFile(path.join(RENDERER_DIST, "index.html"), {
+			query: { windowType: "mobile-studio" },
+		});
+	}
+	mobileStudioWindow = win;
+	return win;
+}
+
 let cameraPreviewWindow: BrowserWindow | null = null;
 
 export function getCameraPreviewWindow(): BrowserWindow | null {

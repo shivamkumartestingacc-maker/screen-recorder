@@ -1,3 +1,26 @@
+# Mobile Studio fork of OpenScreen
+
+This repository is a fork of [OpenScreen](https://github.com/getopenscreen/openscreen) (MIT) that adds
+**Mobile Studio**: put any phone screen recording in a 3D device frame, with a hand that taps,
+scrolls, swipes and pinches exactly where and when you say.
+
+- **Open it:** File → Mobile Studio… (`Cmd+Shift+M`), or the tray menu.
+- **Upload** an MP4/MOV (iPhone/Android screen recording, Figma prototype, simulator).
+- **Assign gestures:** pick Tap, Double tap, Long press, Scroll up/down, Swipe left/right, Pinch in/out,
+  then click the phone screen at the playhead (works while playing). Or press **Auto-detect transitions**
+  to place a gesture at every screen change; taps vs. scrolls vs. swipes are guessed from the motion.
+  Drag markers on the timeline to retime them; select one and click the screen to move it.
+- **Hands:** left hand, right hand, or both (one holds, the other taps). Any skin colour.
+- **Device:** iPhone (Dynamic Island), Android (punch hole), or minimal; any frame colour; tilt and zoom.
+- **Touch indicators:** iOS-style circle, ripple, or none.
+- **Export:** MP4 (H.264 + original audio) at 9:16, 4:5, 1:1 or 16:9.
+
+Upstream's auto-updater and usage ping are switched off in this fork, so it never replaces itself
+with stock OpenScreen. Mac builds come from `.github/workflows/mac-dmg.yml` and are published as
+the `mobile-studio-latest` pre-release.
+
+---
+
 <p align="center">
   <img src="public/openscreen.png" alt="OpenScreen Logo" width="64" />
 </p>

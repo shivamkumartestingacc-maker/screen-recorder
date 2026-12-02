@@ -24,6 +24,7 @@ const VideoEditorEntry = lazy(() =>
 		default: module.default,
 	})),
 );
+const MobileStudio = lazy(() => import("./components/mobile-studio/MobileStudio"));
 const CliExportRunner = lazy(() => import("./cli/CliExportRunner"));
 const CliRecordRunner = lazy(() => import("./cli/CliRecordRunner"));
 const CliSourcesRunner = lazy(() => import("./cli/CliSourcesRunner"));
@@ -98,6 +99,12 @@ export default function App() {
 				return <CountdownOverlay />;
 			case "permissions":
 				return <PermissionsWindow />;
+			case "mobile-studio":
+				return (
+					<Suspense fallback={null}>
+						<MobileStudio />
+					</Suspense>
+				);
 			case "cli-export":
 				return (
 					<Suspense fallback={null}>
