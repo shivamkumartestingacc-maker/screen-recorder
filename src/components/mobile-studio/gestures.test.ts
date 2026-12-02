@@ -1,8 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { actorFor, buildKeys, type Gesture, restPosition, sampleKeys, touchStarts } from "./gestures";
+import {
+	actorFor,
+	buildKeys,
+	type Gesture,
+	restPosition,
+	sampleKeys,
+	touchStarts,
+} from "./gestures";
 import { bestShift } from "./media";
 
-const g = (p: Partial<Gesture> & Pick<Gesture, "type" | "t">): Gesture => ({ id: "x", x: 0.5, y: 0.5, ...p });
+const g = (p: Partial<Gesture> & Pick<Gesture, "type" | "t">): Gesture => ({
+	id: "x",
+	x: 0.5,
+	y: 0.5,
+	...p,
+});
 
 describe("gesture timeline", () => {
 	it("puts the finger on the glass at the gesture point at contact time", () => {

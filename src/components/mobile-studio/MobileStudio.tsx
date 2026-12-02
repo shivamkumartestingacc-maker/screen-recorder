@@ -606,6 +606,7 @@ export default function MobileStudio() {
 						<Row label="Zoom">
 							<input
 								type="range"
+								className="h-1.5 w-40 rounded-full bg-[var(--surface-2)] [&::-webkit-slider-thumb]:!bg-[var(--brand)] [&::-webkit-slider-thumb]:!border-[var(--brand)]"
 								min={0.6}
 								max={1.8}
 								step={0.01}
@@ -616,6 +617,7 @@ export default function MobileStudio() {
 						<Row label="Tilt">
 							<input
 								type="range"
+								className="h-1.5 w-40 rounded-full bg-[var(--surface-2)] [&::-webkit-slider-thumb]:!bg-[var(--brand)] [&::-webkit-slider-thumb]:!border-[var(--brand)]"
 								min={0}
 								max={1}
 								step={0.01}
