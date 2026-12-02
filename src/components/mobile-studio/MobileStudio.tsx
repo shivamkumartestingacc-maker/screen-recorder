@@ -97,6 +97,7 @@ export default function MobileStudio() {
 		if (!canvasRef.current) return;
 		const scene = new StudioScene(canvasRef.current);
 		sceneRef.current = scene;
+		if (import.meta.env.DEV) Object.assign(window, { __studio: scene });
 		let raf = 0;
 		let drawn = { t: -1, ready: false };
 		// Renders only when something changed: while playing, after a seek, or after an edit.

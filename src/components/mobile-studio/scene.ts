@@ -1,17 +1,16 @@
 /**
- * Three.js scene for the Mobile Studio: a phone whose screen plays the recording, a hand holding
- * it, and (optionally) a second hand that taps. Units are centimetres, the phone is centred on the
- * origin with its screen facing +Z (the camera).
+ * Scene for the Mobile Studio: a 3D phone (three.js) whose screen plays the recording, with
+ * illustrated hands (hand2d.ts) composited behind and in front of it. Units are centimetres, the
+ * phone is centred on the origin with its screen facing +Z (the camera).
  *
- * The hands are procedural (tapered capsules, no external model): fingers are point chains, and the
- * fingers that touch the screen are posed with FABRIK inverse kinematics every frame. Nothing here
- * keeps per-frame state, so `render(t)` always draws the same picture for the same `t`: preview and
- * export match exactly.
+ * Nothing here keeps per-frame state, so `render(t)` always draws the same picture for the same
+ * `t`: preview and export match exactly.
  */
 import * as THREE from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import { buildKeys, type Gesture, type HandMode, sampleKeys, touchStarts } from "./gestures";
+import { drawLayer, type HandShapes, holderHand, mirror, type P2, pointerHand } from "./hand2d";
 
 export type DeviceStyle = "iphone" | "android" | "minimal";
 export type TouchStyle = "circle" | "ripple" | "none";
@@ -51,9 +50,6 @@ const BEZEL = 0.24;
 const DEPTH = 0.82;
 const HOVER = 1.5; // fingertip height above the glass at lift = 1
 
-const Y = new THREE.Vector3(0, 1, 0);
-const v3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
-
 // ---------------------------------------------------------------------------------------------
 // Geometry helpers
 
@@ -84,116 +80,6 @@ function roundedRectGeometry(w: number, h: number, r: number): THREE.ShapeGeomet
 	return g;
 }
 
-/** Capsule from y=0 (radius r1) to y=len (radius r2), rounded at both ends. */
-function taperedCapsule(r1: number, r2: number, len: number): THREE.LatheGeometry {
-	const pts: THREE.Vector2[] = [];
-	const n = 10;
-	for (let i = 0; i <= n; i++) {
-		const a = -Math.PI / 2 + (i / n) * (Math.PI / 2);
-		pts.push(new THREE.Vector2(Math.cos(a) * r1 + 1e-4, Math.sin(a) * r1));
-	}
-	for (let i = 0; i <= n; i++) {
-		const a = (i / n) * (Math.PI / 2);
-		pts.push(new THREE.Vector2(Math.cos(a) * r2 + 1e-4, len + Math.sin(a) * r2));
-	}
-	return new THREE.LatheGeometry(pts, 22);
-}
-
-// ---------------------------------------------------------------------------------------------
-// Finger chains + IK
-
-class Chain {
-	readonly points: THREE.Vector3[];
-	private readonly rest: THREE.Vector3[];
-	private readonly lengths: number[];
-	private readonly segments: THREE.Mesh[] = [];
-
-	constructor(
-		rest: THREE.Vector3[],
-		readonly radii: number[],
-		skin: THREE.Material,
-		parent: THREE.Object3D,
-	) {
-		this.rest = rest.map((p) => p.clone());
-		this.points = rest.map((p) => p.clone());
-		this.lengths = rest.slice(1).map((p, i) => p.distanceTo(rest[i]));
-		this.lengths.forEach((len, i) => {
-			const mesh = new THREE.Mesh(taperedCapsule(radii[i], radii[i + 1], len), skin);
-			parent.add(mesh);
-			this.segments.push(mesh);
-		});
-		this.sync();
-	}
-
-	get tip(): THREE.Vector3 {
-		return this.points[this.points.length - 1];
-	}
-
-	/** FABRIK from the rest pose (so the result depends only on the target). `floorZ` keeps the
-	 *  joints in front of the glass while they are over the screen. */
-	solve(target: THREE.Vector3, floor?: (p: THREE.Vector3, r: number) => void) {
-		const p = this.points;
-		this.rest.forEach((q, i) => p[i].copy(q));
-		const base = this.rest[0];
-		const n = p.length;
-		for (let iter = 0; iter < 14; iter++) {
-			p[n - 1].copy(target);
-			for (let i = n - 2; i >= 0; i--) {
-				const dir = p[i]
-					.clone()
-					.sub(p[i + 1])
-					.normalize();
-				p[i].copy(p[i + 1]).addScaledVector(dir, this.lengths[i]);
-			}
-			p[0].copy(base);
-			for (let i = 1; i < n; i++) {
-				if (floor) floor(p[i], this.radii[i]);
-				const dir = p[i]
-					.clone()
-					.sub(p[i - 1])
-					.normalize();
-				p[i].copy(p[i - 1]).addScaledVector(dir, this.lengths[i - 1]);
-			}
-		}
-		this.sync();
-	}
-
-	sync() {
-		const p = this.points;
-		this.segments.forEach((mesh, i) => {
-			const dir = p[i + 1].clone().sub(p[i]).normalize();
-			mesh.position.copy(p[i]);
-			mesh.quaternion.setFromUnitVectors(Y, dir);
-		});
-	}
-}
-
-function ball(parent: THREE.Object3D, mat: THREE.Material, p: THREE.Vector3, s: THREE.Vector3) {
-	const m = new THREE.Mesh(new THREE.SphereGeometry(1, 28, 18), mat);
-	m.position.copy(p);
-	m.scale.copy(s);
-	parent.add(m);
-	return m;
-}
-
-function limb(
-	parent: THREE.Object3D,
-	mat: THREE.Material,
-	a: THREE.Vector3,
-	b: THREE.Vector3,
-	r1: number,
-	r2: number,
-) {
-	const m = new THREE.Mesh(taperedCapsule(r1, r2, a.distanceTo(b)), mat);
-	m.position.copy(a);
-	m.quaternion.setFromUnitVectors(Y, b.clone().sub(a).normalize());
-	parent.add(m);
-	return m;
-}
-
-// ---------------------------------------------------------------------------------------------
-// Hands. Both are modelled as RIGHT hands; a left hand is the same group mirrored (scale.x = -1).
-
 interface PhoneDims {
 	W: number; // half body width
 	H: number; // half body height
@@ -203,142 +89,34 @@ interface PhoneDims {
 	sh: number; // screen height
 }
 
-/** Right hand holding the phone from the lower right; thumb over the screen, fingertips
- *  wrapped around the left edge. */
-class HolderHand {
-	readonly group = new THREE.Group();
-	readonly thumb: Chain;
+/** Pinch axis (thumb → index) of the right pointing hand, in phone space. */
+const PINCH_AXIS = new THREE.Vector2(0.42, 0.9).normalize();
 
-	constructor(d: PhoneDims, skin: THREE.Material) {
-		const { W, H, zf, zb } = d;
-		const g = this.group;
-		const wrist = v3(W * 0.95, -H * 0.86, zb - 2.0);
-		limb(g, skin, wrist, v3(W + 6, -H - 15, zb - 4.5), 2.45, 2.9);
-		// Palm behind the lower half, knuckles toward the left edge.
-		const palm = new THREE.Mesh(new RoundedBoxGeometry(8.6, 8.2, 2.6, 6, 1.25), skin);
-		palm.position.set(W * 0.18, -H * 0.52, zb - 1.55);
-		palm.rotation.z = 0.42;
-		g.add(palm);
-		ball(g, skin, wrist, v3(2.5, 2.5, 2.2));
-		// Thenar pad wrapping the right edge, where the thumb grows from.
-		ball(g, skin, v3(W + 0.45, -H * 0.46, zb - 0.5), v3(1.3, 2.3, 1.45));
-
-		// [y of the fingertip, radius, how far the tip reaches over the glass]
-		const fingers: [number, number, number][] = [
-			[-H * 0.02, 0.86, 0.3],
-			[-H * 0.24, 0.9, 0.42],
-			[-H * 0.45, 0.86, 0.34],
-			[-H * 0.64, 0.74, 0.16],
-		];
-		fingers.forEach(([y, r, over], i) => {
-			const knuckleX = -W * 0.05 + i * 0.55;
-			new Chain(
-				[
-					v3(knuckleX, y - 1.4, zb - 1.5),
-					v3(-W + 0.5, y - 0.45, zb - 1.15),
-					v3(-W - 0.78, y - 0.1, zb + 0.05),
-					v3(-W + over, y + 0.22, zf + 0.22),
-				],
-				[r * 1.05, r * 0.96, r * 0.88, r * 0.78],
-				skin,
-				g,
-			);
-		});
-
-		this.thumb = new Chain(
-			[
-				v3(W + 0.45, -H * 0.36, zb + 0.2),
-				v3(W - 0.15, -H * 0.18, zf + 1.85),
-				v3(W - 2.0, -H * 0.03, zf + 1.9),
-				v3(W - 3.6, H * 0.06, zf + 1.1),
-			],
-			[1.3, 1.02, 0.93, 0.83],
-			skin,
-			g,
-		);
-	}
-
-	/** Longest reach of the thumb from its base, used to slide the hand up for far taps. */
-	get reach(): number {
-		return 4.6 + 3.25 + 2.85;
-	}
-}
-
-/** Right hand pointing with the index finger, palm toward the screen. Its origin is the resting
- *  index fingertip, so moving the group moves the fingertip. */
-class PointerHand {
-	readonly group = new THREE.Group();
-	readonly index: Chain;
-	readonly thumb: Chain;
-	readonly thumbTucked = v3(-1.7, -3.4, 2.1);
-
-	constructor(skin: THREE.Material) {
-		const g = this.group;
-		this.index = new Chain(
-			[v3(1.6, -7.4, 3.6), v3(0.95, -3.6, 2.6), v3(0.45, -1.35, 1.25), v3(0, 0, 0)],
-			[1.02, 0.96, 0.88, 0.8],
-			skin,
-			g,
-		);
-		// Fist: palm and curled fingers behind the index knuckle.
-		const palm = new THREE.Mesh(new RoundedBoxGeometry(7.8, 8.4, 3.0, 6, 1.3), skin);
-		palm.position.set(4.6, -11.4, 4.4);
-		palm.rotation.set(0.42, 0.18, -0.3);
-		g.add(palm);
-		[0, 1, 2].forEach((i) => {
-			const x = 3.4 + i * 1.95;
-			const y = -8.2 - i * 0.7;
-			const r = 0.98 - i * 0.07;
-			new Chain(
-				[
-					v3(x, y, 3.9),
-					v3(x - 0.5, y + 2.6, 2.4),
-					v3(x - 0.6, y + 1.9, 0.6),
-					v3(x - 0.4, y - 0.3, 0.3),
-				],
-				[r * 1.05, r, r * 0.93, r * 0.86],
-				skin,
-				g,
-			);
-		});
-		limb(g, skin, v3(5.5, -15.2, 5.2), v3(9.5, -32, 9), 2.6, 3.1);
-		ball(g, skin, v3(5.5, -15.2, 5.2), v3(2.7, 2.7, 2.5));
-		this.thumb = new Chain(
-			[v3(1.8, -11.0, 4.2), v3(-0.3, -7.4, 3.9), v3(-1.5, -5.0, 3.0), this.thumbTucked.clone()],
-			[1.45, 1.15, 1.02, 0.9],
-			skin,
-			g,
-		);
-	}
+interface Tip {
+	p: THREE.Vector3;
+	prev: THREE.Vector3;
+	r: number;
 }
 
 // ---------------------------------------------------------------------------------------------
 
 export class StudioScene {
 	readonly renderer: THREE.WebGLRenderer;
+	private readonly out: CanvasRenderingContext2D;
+	private readonly glCanvas = document.createElement("canvas");
+	private readonly scratch = document.createElement("canvas");
 	private readonly scene = new THREE.Scene();
 	private readonly camera = new THREE.PerspectiveCamera(22, 9 / 16, 1, 400);
 	private readonly rig = new THREE.Group();
 	private readonly screenCanvas = document.createElement("canvas");
 	private readonly screenCtx: CanvasRenderingContext2D;
 	private readonly screenTex: THREE.CanvasTexture;
-	private readonly bgCanvas = document.createElement("canvas");
-	private readonly bgTex: THREE.CanvasTexture;
-	private readonly skin = new THREE.MeshPhysicalMaterial({
-		roughness: 0.7,
-		sheen: 0.6,
-		sheenRoughness: 0.6,
-	});
 	private readonly frameMat = new THREE.MeshPhysicalMaterial({
 		metalness: 0.85,
 		roughness: 0.32,
 		clearcoat: 0.4,
 	});
 	private phone = new THREE.Group();
-	private holder: HolderHand | null = null;
-	private pointer: PointerHand | null = null;
-	private holderSlot = new THREE.Group();
-	private pointerSlot = new THREE.Group();
 	private dims!: PhoneDims;
 	private aspect = 0;
 	private settings: StudioSettings = DEFAULT_SETTINGS;
@@ -348,12 +126,16 @@ export class StudioScene {
 		pointer: buildKeys([], "pointer", "right"),
 	};
 
+	/** `canvas` receives the composed frame (2D); the phone is rendered off screen with WebGL. */
 	constructor(canvas: HTMLCanvasElement) {
+		this.out = canvas.getContext("2d") as CanvasRenderingContext2D;
 		this.renderer = new THREE.WebGLRenderer({
-			canvas,
+			canvas: this.glCanvas,
 			antialias: true,
+			alpha: true,
 			preserveDrawingBuffer: true,
 		});
+		this.renderer.setClearColor(0x000000, 0);
 		this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
 		this.renderer.toneMappingExposure = 1.05;
 		this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -366,17 +148,12 @@ export class StudioScene {
 		const rim = new THREE.DirectionalLight(0xffffff, 0.9);
 		rim.position.set(20, -6, 12);
 		this.scene.add(key, rim, new THREE.AmbientLight(0xffffff, 0.25), this.rig);
-		this.rig.add(this.phone, this.holderSlot, this.pointerSlot);
+		this.rig.add(this.phone);
 
 		this.screenCtx = this.screenCanvas.getContext("2d") as CanvasRenderingContext2D;
 		this.screenTex = new THREE.CanvasTexture(this.screenCanvas);
 		this.screenTex.colorSpace = THREE.SRGBColorSpace;
 		this.screenTex.anisotropy = 8;
-		this.bgCanvas.width = 64;
-		this.bgCanvas.height = 128;
-		this.bgTex = new THREE.CanvasTexture(this.bgCanvas);
-		this.bgTex.colorSpace = THREE.SRGBColorSpace;
-		this.scene.background = this.bgTex;
 	}
 
 	/** Rebuilds what changed. Cheap enough to call on every settings edit. */
@@ -389,7 +166,7 @@ export class StudioScene {
 			pointer: buildKeys(gestures, "pointer", settings.mode),
 		};
 		const aspect = Math.min(0.75, Math.max(0.4, videoW / videoH || 0.4613));
-		if (aspect !== this.aspect || prev.device !== settings.device || !this.holder) {
+		if (aspect !== this.aspect || prev.device !== settings.device || !this.dims) {
 			this.aspect = aspect;
 			this.buildPhone();
 		}
@@ -401,27 +178,14 @@ export class StudioScene {
 			this.screenCanvas.width = cw;
 			this.screenCanvas.height = ch;
 		}
-		this.skin.color.set(settings.skin);
-		this.skin.sheenColor.set(settings.skin).lerp(new THREE.Color("#ffffff"), 0.35);
 		this.frameMat.color.set(settings.frameColor);
-
 		const mirrorHolder = settings.mode === "left" || settings.mode === "both";
-		this.holderSlot.scale.x = mirrorHolder ? -1 : 1;
-		this.pointerSlot.scale.x = settings.mode === "right" ? -1 : 1;
-		this.holderSlot.visible = settings.showHands;
-		this.pointerSlot.visible = settings.showHands;
 		this.rig.rotation.set(-0.05, settings.tilt * 0.35 * (mirrorHolder ? 1 : -1), 0);
-
-		const g = this.bgCtx();
-		const grad = g.createRadialGradient(32, 40, 4, 32, 64, 110);
-		grad.addColorStop(0, settings.background[0]);
-		grad.addColorStop(1, settings.background[1]);
-		g.fillStyle = grad;
-		g.fillRect(0, 0, 64, 128);
-		this.bgTex.needsUpdate = true;
 
 		this.renderer.setPixelRatio(1);
 		this.renderer.setSize(settings.width, settings.height, false);
+		this.out.canvas.width = settings.width;
+		this.out.canvas.height = settings.height;
 		this.camera.aspect = settings.width / settings.height;
 		const { W, H } = this.dims;
 		const halfV = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
@@ -430,10 +194,6 @@ export class StudioScene {
 		this.camera.position.set(0, -H * 0.06, Math.max(needH, needW) / settings.zoom);
 		this.camera.lookAt(0, -H * 0.06, 0);
 		this.camera.updateProjectionMatrix();
-	}
-
-	private bgCtx() {
-		return this.bgCanvas.getContext("2d") as CanvasRenderingContext2D;
 	}
 
 	private buildPhone() {
@@ -501,117 +261,106 @@ export class StudioScene {
 			btn(-bw / 2 - 0.05, bh * 0.07, 1.3);
 			btn(bw / 2 + 0.05, bh * 0.2, 2.0);
 		}
-
-		// Hands depend on the phone size: rebuild them too.
-		for (const slot of [this.holderSlot, this.pointerSlot]) slot.clear();
-		this.holder = new HolderHand(this.dims, this.skin);
-		this.pointer = new PointerHand(this.skin);
-		this.holderSlot.add(this.holder.group);
-		this.pointerSlot.add(this.pointer.group);
 	}
 
-	/** Screen point (0..1) to phone-space position on the glass, `lift` above it. */
-	private onGlass(x: number, y: number, lift: number, r: number): THREE.Vector3 {
-		const { sw, sh, zf } = this.dims;
-		return v3((x - 0.5) * sw, (0.5 - y) * sh, zf + r * 0.92 + lift * HOVER);
+	/** Screen point (0..1) to phone-space position on the glass. */
+	private onGlass(x: number, y: number): P2 {
+		const { sw, sh } = this.dims;
+		return { x: (x - 0.5) * sw, y: (0.5 - y) * sh };
 	}
 
-	private toSlot(slot: THREE.Group, p: THREE.Vector3): THREE.Vector3 {
-		return p.clone().sub(slot.position).multiply(slot.scale);
-	}
-
-	/** Keeps chain joints (in a space offset from the phone by `offset`) in front of the glass. */
-	private glassFloor(offset: THREE.Vector3) {
-		const { sw, sh, zf } = this.dims;
-		return (p: THREE.Vector3, r: number) => {
-			const x = p.x + offset.x;
-			const y = p.y + offset.y;
-			if (Math.abs(x) < sw / 2 + r && Math.abs(y) < sh / 2 + r) {
-				p.z = Math.max(p.z, zf + r * 0.95 - offset.z);
-			}
-		};
-	}
-
-	private poseHands(t: number): { tips: { p: THREE.Vector3; prev: THREE.Vector3; r: number }[] } {
-		const tips: { p: THREE.Vector3; prev: THREE.Vector3; r: number }[] = [];
-		if (!this.holder || !this.pointer || !this.settings.showHands) return { tips };
+	/** Shapes of both hands at time `t`, already mirrored to their side. */
+	private hands(t: number): HandShapes[] {
+		if (!this.settings.showHands) return [];
 		const mode = this.settings.mode;
-		const { W, H } = this.dims;
-		const shift = new THREE.Vector3();
-		let thumbTarget: THREE.Vector3;
-		if (mode === "both") {
-			// The other hand taps; this thumb lies along the side edge, pointing up.
-			thumbTarget = v3(W + 0.55, -H * 0.36 + 5.5, -0.1);
-		} else {
-			const s = sampleKeys(this.keys.holder, t);
-			const local = this.toSlot(
-				this.holderSlot,
-				this.onGlass(s.x, s.y, s.lift, this.holder.thumb.radii[3]),
-			);
-			// Slide the whole hand toward far targets so the thumb can reach them. The thumb loses
-			// reach arching over the glass, so sliding starts well before full extension. Mostly
-			// vertical: sideways the wrapped fingers would leave the edge.
-			const base = this.holder.thumb.points[0];
-			const flat = v3(local.x - base.x, local.y - base.y, 0);
-			const over = flat.length() - this.holder.reach * 0.55;
-			if (over > 0) shift.copy(flat.normalize().multiplyScalar(over));
-			shift.set(Math.max(shift.x, -0.2), THREE.MathUtils.clamp(shift.y, -1.2, H * 1.1), 0);
-			thumbTarget = local.sub(shift);
-		}
-		this.holder.group.position.copy(shift);
-		this.holder.thumb.solve(thumbTarget, this.glassFloor(shift));
-		if (mode !== "both")
-			tips.push(this.tipInfo(this.holderSlot, this.holder.group, this.holder.thumb));
+		// Hands are designed as right hands; flip x into and out of that canonical space.
+		const holderFlip = mode === "left" || mode === "both" ? -1 : 1;
+		const pointerFlip = mode === "right" ? -1 : 1;
+		const canon = (p: P2, flip: number): P2 => ({ x: p.x * flip, y: p.y });
 
-		// Pointer hand: group origin follows the index fingertip.
+		const out: HandShapes[] = [];
+		const hs = mode === "both" ? null : sampleKeys(this.keys.holder, t);
+		const holder = holderHand(
+			this.dims,
+			hs ? { p: canon(this.onGlass(hs.x, hs.y), holderFlip), lift: hs.lift } : null,
+		);
+		out.push(holderFlip < 0 ? mirror(holder) : holder);
+
 		const ps = sampleKeys(this.keys.pointer, t);
-		const pr = this.pointer.index.radii[3];
-		const axis = v3(0.42 * this.pointerSlot.scale.x, 0.9, 0).normalize();
 		const half = (ps.spread * this.dims.sw) / 2;
-		const indexAt = this.onGlass(ps.x, ps.y, ps.lift, pr);
-		const indexWorld = indexAt.clone().addScaledVector(axis, half);
-		const slotPoint = this.toSlot(this.pointerSlot, indexWorld);
-		this.pointer.group.position.copy(slotPoint);
-		this.pointer.index.solve(v3(0, 0, 0));
-		if (ps.spread > 0.001) {
-			const thumbWorld = indexAt.clone().addScaledVector(axis, -half);
-			const tl = this.toSlot(this.pointerSlot, thumbWorld).sub(slotPoint);
-			this.pointer.thumb.solve(tl, this.glassFloor(slotPoint));
-			tips.push(this.tipInfo(this.pointerSlot, this.pointer.group, this.pointer.thumb));
-		} else {
-			this.pointer.thumb.solve(this.pointer.thumbTucked);
-		}
-		tips.push(this.tipInfo(this.pointerSlot, this.pointer.group, this.pointer.index));
-		return { tips };
+		const center = canon(this.onGlass(ps.x, ps.y), pointerFlip);
+		const ax = { x: PINCH_AXIS.x * half, y: PINCH_AXIS.y * half };
+		const pointer = pointerHand(
+			{ p: { x: center.x + ax.x, y: center.y + ax.y }, lift: ps.lift },
+			ps.spread > 0.001 ? { x: center.x - ax.x, y: center.y - ax.y } : null,
+		);
+		// Parked off screen in single-hand modes until a pinch needs it.
+		if (ps.y < 1.3) out.push(pointerFlip < 0 ? mirror(pointer) : pointer);
+		return out;
 	}
 
-	private tipInfo(slot: THREE.Group, group: THREE.Group, chain: Chain) {
-		const toPhone = (p: THREE.Vector3) => p.clone().add(group.position).multiply(slot.scale);
-		const n = chain.points.length;
-		return {
-			p: toPhone(chain.points[n - 1]),
-			prev: toPhone(chain.points[n - 2]),
-			r: chain.radii[n - 1],
+	private project(z: number): (p: P2) => P2 {
+		const W = this.out.canvas.width;
+		const H = this.out.canvas.height;
+		const v = new THREE.Vector3();
+		return (p) => {
+			v.set(p.x, p.y, z).applyMatrix4(this.rig.matrixWorld).project(this.camera);
+			return { x: ((v.x + 1) / 2) * W, y: ((1 - v.y) / 2) * H };
 		};
 	}
 
 	/** Draws frame `t` with `frame` as the phone screen content. */
 	render(t: number, frame: CanvasImageSource | null) {
 		if (!this.dims) return;
-		const { tips } = this.poseHands(t);
+		const { zf, zb } = this.dims;
+		const hands = this.hands(t);
+		const tips: Tip[] = hands.flatMap((h) =>
+			h.tips.map(({ tip, joint, lift }) => {
+				const z = zf + 0.8 + Math.max(0, lift) * HOVER;
+				return {
+					p: new THREE.Vector3(tip.x, tip.y, z),
+					prev: new THREE.Vector3(joint.x, joint.y, z),
+					r: 0.8,
+				};
+			}),
+		);
 		this.paintScreen(t, frame, tips);
-		const press = tips.length
-			? Math.max(0, 1 - Math.min(...tips.map((x) => x.p.z - this.dims.zf)) / 1.2)
-			: 0;
+		const nearest = Math.min(...tips.map((x) => x.p.z - zf - x.r));
+		const press = tips.length ? THREE.MathUtils.clamp(1 - nearest / 1.2, 0, 1) : 0;
 		this.phone.rotation.x = -press * 0.012;
+		this.rig.updateMatrixWorld(true);
 		this.renderer.render(this.scene, this.camera);
+
+		const ctx = this.out;
+		const W = ctx.canvas.width;
+		const H = ctx.canvas.height;
+		const [c0, c1] = this.settings.background;
+		const bg = ctx.createRadialGradient(
+			W / 2,
+			H * 0.3,
+			W * 0.05,
+			W / 2,
+			H / 2,
+			Math.max(W, H) * 0.85,
+		);
+		bg.addColorStop(0, c0);
+		bg.addColorStop(1, c1);
+		ctx.fillStyle = bg;
+		ctx.fillRect(0, 0, W, H);
+
+		const front = this.project(zf + 1);
+		const behind = this.project(zb - 1.5);
+		const o = front({ x: 0, y: 0 });
+		const e = front({ x: 1, y: 0 });
+		const ppc = Math.hypot(e.x - o.x, e.y - o.y);
+		const skin = this.settings.skin;
+		for (const h of hands)
+			drawLayer(ctx, this.scratch, h.back, [], behind, ppc * 0.94, skin, false);
+		ctx.drawImage(this.glCanvas, 0, 0, W, H);
+		for (const h of hands) drawLayer(ctx, this.scratch, h.front, h.nails, front, ppc, skin, true);
 	}
 
-	private paintScreen(
-		t: number,
-		frame: CanvasImageSource | null,
-		tips: { p: THREE.Vector3; prev: THREE.Vector3; r: number }[],
-	) {
+	private paintScreen(t: number, frame: CanvasImageSource | null, tips: Tip[]) {
 		const ctx = this.screenCtx;
 		const W = this.screenCanvas.width;
 		const H = this.screenCanvas.height;
@@ -671,10 +420,10 @@ export class StudioScene {
 				];
 				for (const s of states) {
 					if (s.lift > 0.04) continue;
-					// Same pinch axis as poseHands (0.42, 0.9 normalised), in screen units.
-					const half = s.spread / 2 / Math.hypot(0.42, 0.9);
-					const ax = 0.42 * this.pointerSlot.scale.x * half;
-					const ay = (0.9 * half * sw) / sh;
+					// Same pinch axis as hands(), in screen units; mirrored for a left pointing hand.
+					const half = s.spread / 2;
+					const ax = PINCH_AXIS.x * half * (st.mode === "right" ? -1 : 1);
+					const ay = (PINCH_AXIS.y * half * sw) / sh;
 					const points =
 						s.spread > 0.001
 							? [
